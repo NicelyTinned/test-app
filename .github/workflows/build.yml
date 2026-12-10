@@ -26,7 +26,10 @@ jobs:
 
       - name: Install Android NDK
         run: |
+          yes | sdkmanager --licenses
+
           sdkmanager \
+            "platform-tools" \
             "ndk;27.2.12479018" \
             "platforms;android-35" \
             "build-tools;35.0.0"
