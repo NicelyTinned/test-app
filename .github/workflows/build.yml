@@ -23,6 +23,11 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          # The v3 default is "tools platform-tools". The legacy "tools"
+          # package is no longer served by Google and makes sdkmanager fail.
+          # platform-tools is installed in the next step instead.
+          packages: ''
 
       - name: Install Android NDK
         run: |
