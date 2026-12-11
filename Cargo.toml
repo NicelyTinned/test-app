@@ -11,7 +11,7 @@ android-activity = { version = "0.6.1", features = ["native-activity"] }
 
 [package.metadata.android]
 package = "com.example.helloandroid"
-build_targets = ["aarch64-linux-android"]
+build_targets = ["aarch64-linux-android", 'armv7-linux-androideabi']
 
 [package.metadata.android.application]
 label = "Hello Android"
