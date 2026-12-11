@@ -7,10 +7,7 @@ edition = "2024"
 crate-type = ["cdylib"]
 
 [dependencies]
-android-activity = {
-    version = "0.6.1",
-    features = ["native-activity"]
-}
+android-activity = { version = "0.6.1", features = ["native-activity"] }
 
 [package.metadata.android]
 package = "com.example.helloandroid"
