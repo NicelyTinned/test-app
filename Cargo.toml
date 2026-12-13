@@ -1,20 +1,66 @@
 [package]
-name = "hello-android"
+name = "tiny-engine"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.85"
+description = "A small, fast 2D game engine scripted in Luau"
 
 [lib]
-crate-type = ["cdylib"]
+name = "tiny_engine"
+crate-type = ["cdylib", "rlib"]
+
+# Desktop runner (dev loop, headless tests, benchmarks, screenshots).
+# Not part of the APK: CI builds with `cargo apk2 build --lib`.
+[[bin]]
+name = "tiny-engine"
+path = "src/main.rs"
 
 [dependencies]
-android-activity = { version = "0.6.1", features = ["native-activity"] }
+bytemuck = { version = "1", features = ["derive"] }
+font8x8 = { version = "0.3", default-features = false, features = ["std"] }
+log = "0.4"
+mlua = { version = "0.12", features = ["luau"] }
+pollster = "0.4"
+png = "0.18"
+wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "vulkan", "gles"] }
+winit = { version = "0.30", features = ["rwh_06"] }
 
+# Luau native code generation (JIT). Only x86_64 / aarch64 are supported by
+# Luau's CodeGen, so 32-bit targets (e.g. armv7 Android) use the interpreter.
+[target.'cfg(target_pointer_width = "64")'.dependencies]
+mlua = { version = "0.12", features = ["luau", "luau-jit"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger = "0.15"
+winit = { version = "0.30", features = ["android-native-activity"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { version = "31", default-features = false, features = ["metal"] }
+
+[target.'cfg(windows)'.dependencies]
+wgpu = { version = "31", default-features = false, features = ["dx12"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+# ---------------------------------------------------------------------------
+# Android packaging (cargo-apk2)
+# ---------------------------------------------------------------------------
 [package.metadata.android]
-package = "com.example.helloandroid"
-build_targets = ["aarch64-linux-android", 'armv7-linux-androideabi']
+package = "com.example.tinyengine"
+apk_name = "tiny-engine"
+build_targets = ["aarch64-linux-android", "armv7-linux-androideabi"]
+# Luau is C++; its runtime (libc++_shared.so) must ship inside the APK.
+include_cplusplus_shared = true
 
 [package.metadata.android.application]
-label = "Hello Android"
+label = "Tiny Engine"
+theme = "@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
 
 [[package.metadata.android.application.activity]]
 name = "android.app.NativeActivity"
@@ -22,7 +68,7 @@ exported = true
 
 [[package.metadata.android.application.activity.meta_data]]
 name = "android.app.lib_name"
-value = "hello_android"
+value = "tiny_engine"
 
 [[package.metadata.android.application.activity.intent_filter]]
 actions = ["android.intent.action.MAIN"]

@@ -1,25 +1,22 @@
-use android_activity::{
-    AndroidApp,
-    MainEvent,
-    PollEvent,
-};
+//! tiny-engine: a small, fast 2D game engine scripted in Luau.
+//!
+//! * [`engine::Engine`] runs the game (Luau VM + frame loop), GPU-free.
+//! * [`gfx::renderer::Renderer`] draws the recorded frame with wgpu.
+//! * [`platform`] glues both to a window (desktop) or the Android activity.
 
-use std::time::Duration;
+pub mod assets;
+pub mod cli;
+pub mod config;
+pub mod engine;
+pub mod gfx;
+pub mod input;
+pub mod platform;
+pub mod script;
+pub mod shared;
+pub mod vfs;
 
-#[unsafe(no_mangle)]
-fn android_main(app: AndroidApp) {
-    println!("Hello from Rust!");
+#[cfg(target_os = "android")]
+mod android;
 
-    let mut running = true;
-
-    while running {
-        app.poll_events(
-            Some(Duration::from_millis(100)),
-            |event| {
-                if let PollEvent::Main(MainEvent::Destroy) = event {
-                    running = false;
-                }
-            },
-        );
-    }
-}
+pub use engine::Engine;
+pub use vfs::Vfs;

@@ -1,0 +1,13 @@
+local Sheet = require("@engine/sheet")
+local tex, w, h = gfx.image("t.png", "nearest")
+assert(w == 64 and h == 16)
+local s = Sheet.new(tex, 16, 16)
+assert(s.count == 4 and s.cols == 4)
+local u0, v0, u1, v1 = s:uv(1)
+assert(u0 == 0.25 and v0 == 0 and u1 == 0.5 and v1 == 1)
+assert(select("#", s:uv(0)) == 4)
+assert(s:uv(5) == s:uv(1), "wraps")
+assert(s:frame_at(0.30, 10, 0, 4) == 3)
+assert(s:frame_at(0.45, 10, 0, 4) == 0)
+assert(not pcall(Sheet.new, tex, 128, 128))
+return {}
