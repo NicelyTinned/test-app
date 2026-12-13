@@ -13,6 +13,15 @@ local ease_fns: { [string]: (number) -> number } = {
 	linear = function(t)
 		return t
 	end,
+	in_sine = function(t)
+		return 1 - math.cos((t * math.pi) / 2)
+	end,
+	out_sine = function(t)
+		return math.sin((t * math.pi) / 2)
+	end,
+	in_out_sine = function(t)
+		return -(math.cos(math.pi * t) - 1) / 2
+	end,
 	in_quad = function(t)
 		return t * t
 	end,
@@ -22,8 +31,17 @@ local ease_fns: { [string]: (number) -> number } = {
 	in_out_quad = function(t)
 		return if t < 0.5 then 2 * t * t else 1 - (-2 * t + 2) ^ 2 / 2
 	end,
+	in_cubic = function(t)
+		return t ^ 3
+	end,
 	out_cubic = function(t)
 		return 1 - (1 - t) ^ 3
+	end,
+	in_quart = function(t)
+		return t ^ 4
+	end,
+	out_quart = function(t)
+		return 1 - (1 - t) ^ 4
 	end,
 	in_out_cubic = function(t)
 		return if t < 0.5 then 4 * t * t * t else 1 - (-2 * t + 2) ^ 3 / 2

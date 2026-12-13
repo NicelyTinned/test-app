@@ -39,6 +39,7 @@ end
 
 -- Looping frame number at `t` seconds: `count` frames starting at `first`.
 function Sheet.frame_at(_self: Sheet, t: number, fps: number, first: number, count: number): number
+	assert(fps > 0 and count > 0, "frame_at: fps and count must be positive")
 	return first + math.floor(t * fps) % count
 end
 
@@ -47,39 +48,85 @@ function Sheet.draw(self: Sheet, i: number, x: number, y: number, w: number?, h:
 	gfx.sprite(self.tex, x, y, w or self.fw, h or self.fh, color, rot, u0, v0, u1, v1)
 end
 
-export type Anim = { frames: { number }, fps: number, loop: boolean, time: number, frame: number, done: boolean }
+export type Anim = {
+	frames: { number }, fps: number, loop: boolean, pingpong: boolean,
+	time: number, frame: number, done: boolean, playing: boolean,
+	update: (self: Anim, dt: number) -> (), reset: (self: Anim) -> (),
+	play: (self: Anim) -> (), pause: (self: Anim) -> (), stop: (self: Anim) -> (),
+	set_fps: (self: Anim, fps: number) -> (),
+	draw: (self: Anim, sheet: Sheet, x: number, y: number, w: number?, h: number?, color: number?, rot: number?) -> (),
+}
 
 local Anim = {}
 Anim.__index = Anim
 
-function Sheet.anim(frames: { number }, fps: number, loop: boolean?): Anim
-	local a: Anim = { frames = frames, fps = fps, loop = loop ~= false, time = 0, frame = frames[1], done = false }
+function Sheet.anim(frames: { number }, fps: number, loop: boolean?, pingpong: boolean?): Anim
+	assert(#frames > 0, "animation requires at least one frame")
+	assert(fps > 0, "animation fps must be positive")
+	local a: Anim = {
+		frames = table.clone(frames), fps = fps, loop = loop ~= false, pingpong = pingpong == true,
+		time = 0, frame = frames[1], done = false, playing = true,
+	}
 	return setmetatable(a :: any, Anim) :: any
 end
 
 function Anim.update(self: Anim, dt: number)
-	if self.done then
+	if self.done or not self.playing then return end
+	self.time += math.max(0, dt) * self.fps
+	local n = #self.frames
+	if self.pingpong and n > 1 then
+		local span = n * 2 - 2
+		local position = math.floor(self.time)
+		if not self.loop and position >= span then
+			position = span
+			self.done = true
+			self.playing = false
+		elseif self.loop then
+			self.time %= span
+			position = math.floor(self.time)
+		end
+		local index = if position < n then position else span - position
+		self.frame = self.frames[index + 1]
 		return
 	end
-	self.time += dt * self.fps
-	local n = #self.frames
-	local i = math.floor(self.time)
-	if i >= n then
+	local position = math.floor(self.time)
+	if position >= n then
 		if self.loop then
 			self.time %= n
-			i = math.floor(self.time)
+			position = math.floor(self.time)
 		else
-			i = n - 1
+			position = n - 1
 			self.done = true
+			self.playing = false
 		end
 	end
-	self.frame = self.frames[i + 1]
+	self.frame = self.frames[position + 1]
 end
 
 function Anim.reset(self: Anim)
 	self.time = 0
 	self.done = false
+	self.playing = true
 	self.frame = self.frames[1]
+end
+
+function Anim.play(self: Anim)
+	if self.done then self:reset() else self.playing = true end
+end
+
+function Anim.pause(self: Anim) self.playing = false end
+function Anim.stop(self: Anim)
+	self.playing = false
+	self.time = 0
+	self.done = false
+	self.frame = self.frames[1]
+end
+function Anim.set_fps(self: Anim, fps: number)
+	assert(fps > 0, "animation fps must be positive")
+	self.fps = fps
+end
+function Anim.draw(self: Anim, sheet: Sheet, x: number, y: number, w: number?, h: number?, color: number?, rot: number?)
+	sheet:draw(self.frame, x, y, w, h, color, rot)
 end
 
 return Sheet
