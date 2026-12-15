@@ -13,7 +13,7 @@ local SCREEN_W = 960
 local SCREEN_H = 540
 
 -- Sprite frame sizes
-local IDLE_W = 32
+local IDLE_W = 34
 local IDLE_H = 36
 
 local MOVE_W = 41
