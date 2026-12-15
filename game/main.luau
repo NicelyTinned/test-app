@@ -30,11 +30,16 @@ local MOVE_FPS = 10
 local FALL_FPS = 7
 local RISE_FPS = 7
 
+local LANDING_FRAME_W, LANDING_FRAME_H = 40, 40
+local LANDING_FRAME_COUNT = 6
+local LANDING_FPS = 16
+local LANDING_EFFECT_SCALE = 2
+
 -- ============================================================
 -- MOVEMENT TUNING
 -- ============================================================
 
-local WALK_SPEED = 250
+local WALK_SPEED = 500
 local GRAVITY = 1700
 local MAX_FALL_SPEED = 1250
 
@@ -201,6 +206,7 @@ local idle_sheet
 local move_sheet
 local fall_sheet
 local rise_sheet
+local landing_sheet
 
 local idle_anim
 local move_anim
@@ -265,6 +271,10 @@ local particles = Particles.new({}, 900)
 local shockwaves = {}
 local run_dust_timer = 0
 local dive_trail_timer = 0
+local landing_effect_active = false
+local landing_effect_time = 0
+local landing_effect_x = 0
+local landing_effect_y = 0
 
 local function add_shockwave(x: number, y: number, color: number, duration: number?, max_radius: number?)
     local life = duration or 0.30
@@ -304,6 +314,12 @@ end
 local function burst_landing()
     local x = player.x + player.w * 0.5
     local y = player.y + player.h
+
+    -- Two mirrored sprite bursts meet exactly at the player's foot position.
+    landing_effect_x = x
+    landing_effect_y = y
+    landing_effect_time = 0
+    landing_effect_active = true
 
     particles:burst(x, y, 19, {
         angle = -90,
@@ -366,6 +382,13 @@ end
 local function update_vfx(dt: number)
     particles:update(dt)
 
+    if landing_effect_active then
+        landing_effect_time += dt
+        if landing_effect_time >= LANDING_FRAME_COUNT / LANDING_FPS then
+            landing_effect_active = false
+        end
+    end
+
     for i = #shockwaves, 1, -1 do
         local wave = shockwaves[i]
         wave.life -= dt
@@ -407,11 +430,13 @@ function game.load()
     local move_tex = gfx.image("spr/player_move_right.png", "nearest")
     local fall_tex = gfx.image("spr/player_fall.png", "nearest")
     local rise_tex = gfx.image("spr/player_rise.png", "nearest")
+    local landing_tex = gfx.image("spr/player_land.png", "nearest")
 
     idle_sheet = Sheet.new(idle_tex, IDLE_W, IDLE_H)
     move_sheet = Sheet.new(move_tex, MOVE_W, MOVE_H)
     fall_sheet = Sheet.new(fall_tex, FALL_W, FALL_H)
     rise_sheet = Sheet.new(rise_tex, RISE_W, RISE_H)
+    landing_sheet = Sheet.new(landing_tex, LANDING_FRAME_W, LANDING_FRAME_H)
 
     idle_anim = Sheet.anim(make_frames(idle_sheet.count), IDLE_FPS)
     move_anim = Sheet.anim(make_frames(move_sheet.count), MOVE_FPS)
@@ -781,6 +806,42 @@ local function draw_player()
 end
 
 -- ============================================================
+-- LANDING SPRITESHEET EFFECT
+-- ============================================================
+
+local function draw_landing_effect()
+    if not landing_effect_active then
+        return
+    end
+
+    local frame = math.min(
+        LANDING_FRAME_COUNT - 1,
+        math.floor(landing_effect_time * LANDING_FPS)
+    )
+
+    local size = LANDING_FRAME_W * LANDING_EFFECT_SCALE
+    local top = landing_effect_y - size
+
+    -- Original plume sits to the left; its bottom-right corner is the impact point.
+    landing_sheet:draw(
+        frame,
+        landing_effect_x - size,
+        top,
+        size,
+        size
+    )
+
+    -- Mirrored copy sits to the right; its bottom-left corner shares the impact point.
+    landing_sheet:draw(
+        frame + LANDING_FRAME_COUNT,
+        landing_effect_x,
+        top,
+        size,
+        size
+    )
+end
+
+-- ============================================================
 -- MINIMAP
 -- ============================================================
 
@@ -911,6 +972,7 @@ function game.draw()
     draw_background_world()
     draw_platforms()
     draw_shockwaves()
+    draw_landing_effect()
     particles:draw()
     draw_player()
     camera:reset()
