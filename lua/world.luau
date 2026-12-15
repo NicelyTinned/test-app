@@ -31,9 +31,14 @@ local function default_draw(instance: any)
 	if instance.visible == false then return end
 	local alpha_color = instance.color or 0xffffffff
 	if instance.sheet then
-		instance.sheet:draw(instance.frame or 0, instance.x, instance.y, instance.w, instance.h, alpha_color, instance.rotation or 0)
+		instance.sheet:draw(
+			instance.frame or 0, instance.x, instance.y, instance.w, instance.h,
+			alpha_color, instance.rotation or 0, instance.flip_x, instance.flip_y
+		)
 	elseif instance.texture then
-		gfx.sprite(instance.texture, instance.x, instance.y, instance.w or 16, instance.h or 16, alpha_color, instance.rotation or 0)
+		local u0, u1 = if instance.flip_x then 1 else 0, if instance.flip_x then 0 else 1
+		local v0, v1 = if instance.flip_y then 1 else 0, if instance.flip_y then 0 else 1
+		gfx.sprite(instance.texture, instance.x, instance.y, instance.w or 16, instance.h or 16, alpha_color, instance.rotation or 0, u0, v0, u1, v1)
 	elseif instance.radius then
 		gfx.circle(instance.x, instance.y, instance.radius, alpha_color)
 	elseif instance.w and instance.h then

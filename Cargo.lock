@@ -2018,6 +2018,7 @@ dependencies = [
  "font8x8",
  "log",
  "mlua",
+ "naga",
  "png",
  "pollster",
  "wgpu",

@@ -3,7 +3,9 @@
 //! borrow shared state exactly once per call.
 
 use crate::{
-    gfx::draw::{FULL_UV, measure_text},
+    assets::TexKind,
+    display::{ScaleMode, present_rect},
+    gfx::draw::{Blend, FULL_UV, measure_text},
     input::InputState,
     shared::Shared,
 };
@@ -11,6 +13,40 @@ use mlua::{Buffer, Lua, MultiValue, Table, Value, Variadic};
 use std::{cell::RefCell, io::Read, rc::Rc};
 
 const WHITE: u32 = 0xffffffff;
+
+fn rt(e: impl ToString) -> mlua::Error {
+    mlua::Error::runtime(e.to_string())
+}
+
+fn parse_filter(filter: Option<&str>, what: &str) -> mlua::Result<Option<bool>> {
+    match filter {
+        None => Ok(None),
+        Some("linear") => Ok(Some(false)),
+        Some("nearest") => Ok(Some(true)),
+        Some(other) => Err(rt(format!("{what}: unknown filter '{other}' (use \"nearest\" or \"linear\")"))),
+    }
+}
+
+/// Validates and applies a virtual resolution request.
+fn apply_resolution(sh: &Shared, w: u32, h: u32, mode: Option<&str>, filter: Option<&str>) -> mlua::Result<()> {
+    let max = sh.assets.borrow().max_size;
+    if w == 0 || h == 0 || w > max || h > max {
+        return Err(rt(format!("resolution {w}x{h} must be between 1 and {max} on each side")));
+    }
+    let mode = match mode {
+        None => ScaleMode::Fit,
+        Some(m) => ScaleMode::parse(m)
+            .ok_or_else(|| rt(format!("unknown scale mode '{m}' (use \"fit\", \"integer\", \"stretch\" or \"fill\")")))?,
+    };
+    // Pixel-perfect scaling wants nearest; smooth scaling wants linear.
+    let nearest = parse_filter(filter, "resolution")?.unwrap_or(mode == ScaleMode::Integer);
+    let mut p = sh.display.get();
+    p.virtual_size = Some((w, h));
+    p.mode = mode;
+    p.nearest = nearest;
+    sh.display.set(p);
+    Ok(())
+}
 
 #[inline]
 fn col(c: Option<f64>) -> u32 {
@@ -26,6 +62,7 @@ pub fn install(lua: &Lua, sh: &Rc<Shared>) -> mlua::Result<()> {
     g.set("input", input(lua, sh)?)?;
     g.set("time", time(lua, sh)?)?;
     g.set("engine", engine(lua, sh)?)?;
+    g.set("storage", storage(lua, sh)?)?;
     install_log(lua)?;
     extend_math(lua)?;
     Ok(())
@@ -43,12 +80,49 @@ fn gfx(lua: &Lua, sh: &Rc<Shared>) -> mlua::Result<Table> {
 
     let s = sh.clone();
     t.set("size", lua.create_function(move |_, ()| {
+        Ok(match s.display.get().virtual_size {
+            Some((w, h)) => (w as f32, h as f32),
+            None => {
+                let w = s.window.get();
+                (w.width, w.height)
+            }
+        })
+    })?)?;
+
+    // Window pixels per game unit: the DPI scale, or the present scale when a
+    // virtual resolution is active (below 1 means the game is downscaled).
+    let s = sh.clone();
+    t.set("scale", lua.create_function(move |_, ()| {
         let w = s.window.get();
-        Ok((w.width, w.height))
+        let p = s.display.get();
+        Ok(match (present_rect(&p, w.phys_width, w.phys_height), p.virtual_size) {
+            (Some(r), Some((vw, _))) => r.dst[2] / vw as f32,
+            _ => w.scale,
+        })
     })?)?;
 
     let s = sh.clone();
-    t.set("scale", lua.create_function(move |_, ()| Ok(s.window.get().scale))?)?;
+    t.set("resolution", lua.create_function(
+        move |_, (w, h, mode, filter): (u32, u32, Option<String>, Option<String>)| {
+            apply_resolution(&s, w, h, mode.as_deref(), filter.as_deref())
+        },
+    )?)?;
+
+    let s = sh.clone();
+    t.set("resolution_reset", lua.create_function(move |_, ()| {
+        let mut p = s.display.get();
+        p.virtual_size = None;
+        s.display.set(p);
+        Ok(())
+    })?)?;
+
+    let s = sh.clone();
+    t.set("bars", lua.create_function(move |_, c: f64| {
+        let mut p = s.display.get();
+        p.bars = c as u32;
+        s.display.set(p);
+        Ok(())
+    })?)?;
 
     let s = sh.clone();
     t.set("camera", lua.create_function(move |_, (x, y, zoom): (f32, f32, Option<f32>)| {
@@ -107,11 +181,7 @@ fn gfx(lua: &Lua, sh: &Rc<Shared>) -> mlua::Result<Table> {
     // ---- images --------------------------------------------------------
     let s = sh.clone();
     t.set("image", lua.create_function(move |_, (path, filter): (String, Option<String>)| {
-        let nearest = match filter.as_deref() {
-            None | Some("linear") => false,
-            Some("nearest") => true,
-            Some(other) => return Err(mlua::Error::runtime(format!("gfx.image: unknown filter '{other}' (use \"nearest\" or \"linear\")"))),
-        };
+        let nearest = parse_filter(filter.as_deref(), "gfx.image")?.unwrap_or(false);
         let r = s.assets.borrow_mut().load_image(&s.vfs, &path, nearest);
         r.map_err(|e| mlua::Error::runtime(format!("gfx.image: {e}")))
     })?)?;
@@ -128,7 +198,11 @@ fn gfx(lua: &Lua, sh: &Rc<Shared>) -> mlua::Result<Table> {
                 (Some(a), Some(b), Some(c2), Some(d)) => [a, b, c2, d],
                 _ => FULL_UV,
             };
-            s.draw.borrow_mut().sprite(tex, x, y, w, h, col(c), rot.unwrap_or(0.0), uv);
+            let mut d = s.draw.borrow_mut();
+            if tex == d.current_target() {
+                return Err(rt("gfx.sprite: cannot draw a canvas into itself"));
+            }
+            d.sprite(tex, x, y, w, h, col(c), rot.unwrap_or(0.0), uv);
             Ok(())
         },
     )?)?;
@@ -150,6 +224,9 @@ fn gfx(lua: &Lua, sh: &Rc<Shared>) -> mlua::Result<Table> {
         bytes.resize(need, 0);
         buf.cursor().read_exact(&mut bytes).map_err(mlua::Error::external)?;
         let mut d = s.draw.borrow_mut();
+        if tex == d.current_target() {
+            return Err(rt("gfx.batch: cannot draw a canvas into itself"));
+        }
         let f = |c: &[u8], i: usize| f32::from_le_bytes([c[i], c[i + 1], c[i + 2], c[i + 3]]);
         for c in bytes.chunks_exact(STRIDE) {
             let color = u32::from_le_bytes([c[36], c[37], c[38], c[39]]);
@@ -196,6 +273,109 @@ fn gfx(lua: &Lua, sh: &Rc<Shared>) -> mlua::Result<Table> {
         Ok(((c(r) << 24) | (c(g) << 16) | (c(b) << 8) | (a.unwrap_or(1.0).clamp(0.0, 1.0) * 255.0).round() as u32) as f64)
     })?)?;
 
+    // ---- screen buffers, render targets, GPU state ------------------------
+    // Canvas: a texture you can draw INTO (gfx.target) and then draw like any sprite.
+    let s = sh.clone();
+    t.set("canvas", lua.create_function(move |_, (w, h, filter): (u32, u32, Option<String>)| {
+        let nearest = parse_filter(filter.as_deref(), "gfx.canvas")?.unwrap_or(false);
+        let id = s.assets.borrow_mut().create_canvas(w, h, nearest).map_err(|e| rt(format!("gfx.canvas: {e}")))?;
+        Ok((id, w, h))
+    })?)?;
+
+    // Texture: CPU-updatable pixels (software rendering, procedural images).
+    let s = sh.clone();
+    t.set("texture", lua.create_function(move |_, (w, h, filter): (u32, u32, Option<String>)| {
+        let nearest = parse_filter(filter.as_deref(), "gfx.texture")?.unwrap_or(true);
+        s.assets.borrow_mut().create_texture(w, h, nearest).map_err(|e| rt(format!("gfx.texture: {e}")))
+    })?)?;
+
+    // gfx.update_texture(tex, buffer, x?, y?, w?, h?): RGBA8 rows, tightly packed.
+    let s = sh.clone();
+    t.set("update_texture", lua.create_function(
+        move |_, (tex, buf, x, y, w, h): (u32, Buffer, Option<u32>, Option<u32>, Option<u32>, Option<u32>)| {
+            let (tw, th) = s
+                .assets
+                .borrow()
+                .size(tex)
+                .ok_or_else(|| rt(format!("gfx.update_texture: unknown texture {tex}")))?;
+            let (x, y) = (x.unwrap_or(0), y.unwrap_or(0));
+            let w = w.unwrap_or(tw.saturating_sub(x));
+            let h = h.unwrap_or(th.saturating_sub(y));
+            let need = (w as usize).checked_mul(h as usize).and_then(|n| n.checked_mul(4)).ok_or_else(|| rt("gfx.update_texture: size overflow"))?;
+            if buf.len() < need {
+                return Err(rt(format!("gfx.update_texture: buffer holds {} bytes but {w}x{h} RGBA needs {need}", buf.len())));
+            }
+            let mut bytes = vec![0u8; need];
+            buf.cursor().read_exact(&mut bytes).map_err(mlua::Error::external)?;
+            s.assets.borrow_mut().update_texture(tex, x, y, w, h, bytes).map_err(|e| rt(format!("gfx.update_texture: {e}")))
+        },
+    )?)?;
+
+    // gfx.target(canvas, clear_color?) draws into a canvas; gfx.target() returns to the screen.
+    let s = sh.clone();
+    t.set("target", lua.create_function(move |_, (canvas, clear): (Option<u32>, Option<f64>)| {
+        let target = match canvas {
+            None => None,
+            Some(id) => {
+                let a = s.assets.borrow();
+                if a.kind(id) != Some(TexKind::Canvas) {
+                    return Err(rt("gfx.target: not a canvas (create one with gfx.canvas)"));
+                }
+                let (w, h) = a.size(id).unwrap();
+                Some((id, w, h))
+            }
+        };
+        s.draw.borrow_mut().set_target(target, clear.map(|c| c as u32)).map_err(|e| rt(format!("gfx.target: {e}")))
+    })?)?;
+
+    let s = sh.clone();
+    t.set("blend", lua.create_function(move |_, mode: String| {
+        let b = Blend::parse(&mode)
+            .ok_or_else(|| rt(format!("gfx.blend: unknown mode '{mode}' (use \"alpha\", \"add\", \"multiply\" or \"replace\")")))?;
+        s.draw.borrow_mut().set_blend(b).map_err(|e| rt(format!("gfx.blend: {e}")))
+    })?)?;
+
+    // gfx.clip(x, y, w, h) restricts drawing to a rectangle; gfx.clip() removes it.
+    let s = sh.clone();
+    t.set("clip", lua.create_function(move |_, r: (Option<f32>, Option<f32>, Option<f32>, Option<f32>)| {
+        let clip = match r {
+            (Some(x), Some(y), Some(w), Some(h)) => Some([x, y, w.max(0.0), h.max(0.0)]),
+            (None, None, None, None) => None,
+            _ => return Err(rt("gfx.clip: pass x, y, w, h (or nothing to remove the clip)")),
+        };
+        s.draw.borrow_mut().set_clip(clip).map_err(|e| rt(format!("gfx.clip: {e}")))
+    })?)?;
+
+    // gfx.shader(wgsl) -> id. See `src/gfx/shaders.rs` for the contract.
+    let s = sh.clone();
+    t.set("shader", lua.create_function(move |_, src: mlua::LuaString| {
+        let src = src.to_str()?;
+        s.shaders.borrow_mut().compile(&src).map_err(rt)
+    })?)?;
+
+    let s = sh.clone();
+    t.set("use_shader", lua.create_function(move |_, id: Option<u32>| {
+        let id = id.unwrap_or(0);
+        if id as usize > s.shaders.borrow().len() {
+            return Err(rt(format!("gfx.use_shader: unknown shader {id}")));
+        }
+        s.draw.borrow_mut().set_shader(id).map_err(|e| rt(format!("gfx.use_shader: {e}")))
+    })?)?;
+
+    // gfx.uniform(slot, x, y?, z?, w?): `params.v[slot]` in custom shaders (slot 0..3).
+    let s = sh.clone();
+    t.set("uniform", lua.create_function(
+        move |_, (slot, x, y, z, w): (usize, f32, Option<f32>, Option<f32>, Option<f32>)| {
+            if slot > 3 {
+                return Err(rt("gfx.uniform: slot must be 0..3"));
+            }
+            s.draw
+                .borrow_mut()
+                .set_uniform(slot, [x, y.unwrap_or(0.0), z.unwrap_or(0.0), w.unwrap_or(0.0)])
+                .map_err(|e| rt(format!("gfx.uniform: {e}")))
+        },
+    )?)?;
+
     // ---- stats ---------------------------------------------------------
     let s = sh.clone();
     t.set("stats", lua.create_function(move |_, ()| {
@@ -230,6 +410,11 @@ fn input(lua: &Lua, sh: &Rc<Shared>) -> mlua::Result<Table> {
             None => MultiValue::new(),
         })
     })?)?;
+
+    let s = sh.clone();
+    t.set("mouse", lua.create_function(move |_, ()| Ok(s.input.borrow().mouse))?)?;
+    let s = sh.clone();
+    t.set("wheel", lua.create_function(move |_, ()| Ok(s.input.borrow().wheel))?)?;
 
     fn key_fn(lua: &Lua, sh: &Rc<Shared>, f: fn(&InputState, &str) -> bool) -> mlua::Result<mlua::Function> {
         let s = sh.clone();
@@ -276,6 +461,19 @@ fn engine(lua: &Lua, sh: &Rc<Shared>) -> mlua::Result<Table> {
         if let Some(v) = opts.get::<Option<u32>>("width")? { c.width = v.clamp(64, 16384); }
         if let Some(v) = opts.get::<Option<u32>>("height")? { c.height = v.clamp(64, 16384); }
         if let Some(v) = opts.get::<Option<bool>>("vsync")? { c.vsync = v; }
+        drop(c);
+        if let Some(r) = opts.get::<Option<Table>>("resolution")? {
+            let (w, h): (u32, u32) = (r.get(1)?, r.get(2)?);
+            let mode: Option<String> = opts.get("scale_mode")?;
+            let filter: Option<String> = opts.get("filter")?;
+            apply_resolution(&s, w, h, mode.as_deref(), filter.as_deref())?;
+        }
+        if let Some(b) = opts.get::<Option<f64>>("bars")? {
+            let mut p = s.display.get();
+            p.bars = b as u32;
+            s.display.set(p);
+        }
+        let mut c = s.config.borrow_mut();
         if let Some(v) = opts.get::<Option<f32>>("fixed_dt")? {
             if !(v.is_finite() && v > 0.0005) {
                 return Err(mlua::Error::runtime("engine.config: fixed_dt must be > 0.0005"));
@@ -284,6 +482,37 @@ fn engine(lua: &Lua, sh: &Rc<Shared>) -> mlua::Result<Table> {
         }
         Ok(())
     })?)?;
+    // engine.read(path) -> string?   Reads a file from the game's files (levels, JSON, ...).
+    let s = sh.clone();
+    t.set("read", lua.create_function(move |lua, path: String| match s.vfs.read(&path) {
+        Some(bytes) => Ok(Value::String(lua.create_string(bytes)?)),
+        None => Ok(Value::Nil),
+    })?)?;
+    let s = sh.clone();
+    t.set("exists", lua.create_function(move |_, path: String| Ok(s.vfs.read(&path).is_some()))?)?;
+    Ok(t)
+}
+
+fn storage(lua: &Lua, sh: &Rc<Shared>) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    let s = sh.clone();
+    t.set("get", lua.create_function(move |lua, key: String| {
+        match s.storage.borrow().get(&key).map_err(rt)? {
+            Some(bytes) => Ok(Value::String(lua.create_string(bytes)?)),
+            None => Ok(Value::Nil),
+        }
+    })?)?;
+    let s = sh.clone();
+    t.set("set", lua.create_function(move |_, (key, value): (String, Value)| {
+        let Value::String(v) = value else {
+            return Err(rt("storage.set expects a string value (encode tables with require(\"@engine/json\"))"));
+        };
+        s.storage.borrow_mut().set(&key, &v.as_bytes()).map_err(rt)
+    })?)?;
+    let s = sh.clone();
+    t.set("delete", lua.create_function(move |_, key: String| s.storage.borrow_mut().delete(&key).map_err(rt))?)?;
+    let s = sh.clone();
+    t.set("keys", lua.create_function(move |_, ()| s.storage.borrow().keys().map_err(rt))?)?;
     Ok(t)
 }
 

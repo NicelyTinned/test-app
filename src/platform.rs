@@ -97,7 +97,9 @@ impl App {
             .map_err(|e| format!("request device: {e}"))?;
 
             let format = pick_format(&surface.get_capabilities(&adapter));
-            self.gpu = Some(Gpu { instance, adapter, renderer: Renderer::new(device, queue, format) });
+            let renderer = Renderer::new(device, queue, format);
+            self.engine.shared().assets.borrow_mut().max_size = renderer.max_texture_size();
+            self.gpu = Some(Gpu { instance, adapter, renderer });
             self.display = Some(self.configure(window, surface)?);
         } else {
             let gpu = self.gpu.as_ref().unwrap();
@@ -111,7 +113,6 @@ impl App {
         let gpu = self.gpu.as_mut().unwrap();
         let caps = surface.get_capabilities(&gpu.adapter);
         let format = pick_format(&caps);
-        gpu.renderer.set_format(format);
         let vsync = self.engine.config().vsync;
         let present_mode = if vsync {
             wgpu::PresentMode::Fifo
@@ -175,7 +176,13 @@ impl App {
         };
         let view = frame.texture.create_view(&Default::default());
         let win = shared.window.get();
-        gpu.renderer.render(&view, &shared.draw.borrow(), (win.width, win.height));
+        gpu.renderer.render(
+            &view,
+            display.config.format,
+            (win.phys_width as u32, win.phys_height as u32),
+            &shared.draw.borrow(),
+            &shared.shaders.borrow(),
+        );
         display.window.pre_present_notify();
         gpu.renderer.present(frame);
         display.window.request_redraw();
@@ -245,8 +252,17 @@ impl ApplicationHandler for App {
                 // Touch ids start at 0; the mouse owns id 0, so offset touches.
                 self.pointer(phase, t.id + 1, t.location.x, t.location.y, scale);
             }
+            WindowEvent::MouseWheel { delta, .. } => {
+                use winit::event::MouseScrollDelta::{LineDelta, PixelDelta};
+                let (dx, dy) = match delta {
+                    LineDelta(x, y) => (x, y),
+                    PixelDelta(p) => ((p.x / 40.0) as f32, (p.y / 40.0) as f32),
+                };
+                self.engine.wheel(dx, dy);
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 self.mouse = (position.x as f32, position.y as f32);
+                self.engine.mouse_move((position.x / scale) as f32, (position.y / scale) as f32);
                 if self.mouse_down {
                     self.pointer(Phase::Move, 0, position.x, position.y, scale);
                 }

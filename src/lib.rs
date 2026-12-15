@@ -7,12 +7,14 @@
 pub mod assets;
 pub mod cli;
 pub mod config;
+pub mod display;
 pub mod engine;
 pub mod gfx;
 pub mod input;
 pub mod platform;
 pub mod script;
 pub mod shared;
+pub mod storage;
 pub mod vfs;
 
 #[cfg(target_os = "android")]

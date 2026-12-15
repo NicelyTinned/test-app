@@ -5,6 +5,7 @@
 --   local sheet = Sheet.new(tex, 16, 16)          -- 16x16 frames
 --   sheet:draw(frame, x, y, 64, 64)               -- frame index is 0-based
 --   sheet:draw(sheet:frame_at(time.now(), 8, 0, 4), x, y)   -- stateless: 8 fps, frames 0..3
+--   sheet:draw(frame, x, y, 64, 64, nil, nil, true)   -- 8th arg: mirror horizontally (9th: vertically)
 --   local walk = Sheet.anim({ 0, 1, 2, 3 }, 8)    -- stateful: update(dt), .frame
 
 local Sheet = {}
@@ -43,8 +44,15 @@ function Sheet.frame_at(_self: Sheet, t: number, fps: number, first: number, cou
 	return first + math.floor(t * fps) % count
 end
 
-function Sheet.draw(self: Sheet, i: number, x: number, y: number, w: number?, h: number?, color: number?, rot: number?)
+-- `flip_x` / `flip_y` mirror the frame (done by swapping UVs: free on the GPU).
+-- The flip is applied before `rot`, so a mirrored sprite still rotates about its centre.
+function Sheet.draw(
+	self: Sheet, i: number, x: number, y: number, w: number?, h: number?,
+	color: number?, rot: number?, flip_x: boolean?, flip_y: boolean?
+)
 	local u0, v0, u1, v1 = self:uv(i)
+	if flip_x then u0, u1 = u1, u0 end
+	if flip_y then v0, v1 = v1, v0 end
 	gfx.sprite(self.tex, x, y, w or self.fw, h or self.fh, color, rot, u0, v0, u1, v1)
 end
 
@@ -54,7 +62,7 @@ export type Anim = {
 	update: (self: Anim, dt: number) -> (), reset: (self: Anim) -> (),
 	play: (self: Anim) -> (), pause: (self: Anim) -> (), stop: (self: Anim) -> (),
 	set_fps: (self: Anim, fps: number) -> (),
-	draw: (self: Anim, sheet: Sheet, x: number, y: number, w: number?, h: number?, color: number?, rot: number?) -> (),
+	draw: (self: Anim, sheet: Sheet, x: number, y: number, w: number?, h: number?, color: number?, rot: number?, flip_x: boolean?, flip_y: boolean?) -> (),
 }
 
 local Anim = {}
@@ -125,8 +133,11 @@ function Anim.set_fps(self: Anim, fps: number)
 	assert(fps > 0, "animation fps must be positive")
 	self.fps = fps
 end
-function Anim.draw(self: Anim, sheet: Sheet, x: number, y: number, w: number?, h: number?, color: number?, rot: number?)
-	sheet:draw(self.frame, x, y, w, h, color, rot)
+function Anim.draw(
+	self: Anim, sheet: Sheet, x: number, y: number, w: number?, h: number?,
+	color: number?, rot: number?, flip_x: boolean?, flip_y: boolean?
+)
+	sheet:draw(self.frame, x, y, w, h, color, rot, flip_x, flip_y)
 end
 
 return Sheet

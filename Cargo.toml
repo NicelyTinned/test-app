@@ -20,6 +20,8 @@ bytemuck = { version = "1", features = ["derive"] }
 font8x8 = { version = "0.3", default-features = false, features = ["std"] }
 log = "0.4"
 mlua = { version = "0.12", features = ["luau"] }
+# Validates user WGSL on the CPU (same version wgpu already pulls in).
+naga = { version = "31", default-features = false, features = ["wgsl-in"] }
 pollster = "0.4"
 png = "0.18"
 wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "vulkan", "gles"] }

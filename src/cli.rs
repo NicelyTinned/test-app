@@ -1,6 +1,12 @@
 //! Desktop command line: windowed run, headless run, benchmark, screenshot.
 
-use crate::{engine::Engine, gfx::renderer, platform, vfs::Vfs};
+use crate::{
+    engine::Engine,
+    gfx::renderer,
+    platform,
+    storage::{Storage, default_desktop_dir},
+    vfs::Vfs,
+};
 use std::{path::PathBuf, time::Instant};
 
 const HELP: &str = "\
@@ -12,6 +18,7 @@ tiny-engine [OPTIONS]
   --size <WxH>        Headless: logical size (default 960x540)
   --screenshot <PNG>  Headless: render the last frame to a PNG (needs a GPU/lavapipe)
   --bench             Headless: print timing statistics
+  --save-dir <DIR>    Where storage.* keeps save files (default: per-user data dir; headless: memory)
   -h, --help
 ";
 
@@ -22,10 +29,11 @@ struct Args {
     size: (u32, u32),
     screenshot: Option<PathBuf>,
     bench: bool,
+    save_dir: Option<PathBuf>,
 }
 
 fn parse(args: &[String]) -> Result<Args, String> {
-    let mut a = Args { game: None, headless: false, frames: 60, size: (960, 540), screenshot: None, bench: false };
+    let mut a = Args { game: None, headless: false, frames: 60, size: (960, 540), screenshot: None, bench: false, save_dir: None };
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         let mut val = |name: &str| it.next().cloned().ok_or(format!("{name} needs a value"));
@@ -40,6 +48,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
             }
             "--screenshot" => a.screenshot = Some(PathBuf::from(val("--screenshot")?)),
             "--bench" => a.bench = true,
+            "--save-dir" => a.save_dir = Some(PathBuf::from(val("--save-dir")?)),
             "-h" | "--help" => return Err(HELP.into()),
             other => return Err(format!("unknown argument '{other}'\n\n{HELP}")),
         }
@@ -59,7 +68,18 @@ pub fn main(args: Vec<String>) -> i32 {
         Some(dir) => Vfs::Dir(dir.clone()),
         None => Vfs::embedded(),
     };
-    let engine = Engine::new(vfs);
+    let storage = match (&a.save_dir, a.headless) {
+        (Some(dir), _) => Storage::with_dir(dir),
+        (None, false) => {
+            let app = a.game.as_ref().and_then(|g| g.file_name()).map(|n| n.to_string_lossy().into_owned());
+            match default_desktop_dir(app.as_deref().unwrap_or("game")) {
+                Some(dir) => Storage::with_dir(dir),
+                None => Storage::in_memory(),
+            }
+        }
+        (None, true) => Storage::in_memory(),
+    };
+    let engine = Engine::with_storage(vfs, storage);
 
     if a.headless {
         return headless(engine, &a);
@@ -149,6 +169,6 @@ pub fn render_offscreen(engine: &Engine, width: u32, height: u32) -> Result<Vec<
         }
         let r = &mut slot.as_mut().unwrap().1;
         r.upload_pending(&mut shared.assets.borrow_mut());
-        Ok(r.render_to_rgba(&shared.draw.borrow(), width, height, (width as f32, height as f32)))
+        Ok(r.render_to_rgba(&shared.draw.borrow(), &shared.shaders.borrow(), width, height))
     })
 }

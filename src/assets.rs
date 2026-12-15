@@ -14,10 +14,30 @@ pub struct TextureData {
     pub pixels: Vec<u8>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TexKind {
+    /// Immutable, decoded from a file (or built in).
+    Image,
+    /// Render target that can also be drawn as a sprite.
+    Canvas,
+    /// Empty texture updated from the CPU with `update_texture`.
+    Dynamic,
+}
+
+/// Ordered GPU work produced by scripts; the renderer applies it before
+/// drawing the frame.
+pub enum TexOp {
+    Upload { id: u32, data: TextureData },
+    Create { id: u32, width: u32, height: u32, nearest: bool, render_target: bool },
+    Update { id: u32, x: u32, y: u32, width: u32, height: u32, bytes: Vec<u8> },
+}
+
 pub struct Assets {
-    sizes: Vec<(u32, u32)>,
+    infos: Vec<(u32, u32, TexKind)>,
     by_path: HashMap<(String, bool), u32>,
-    pending: Vec<(u32, TextureData)>,
+    pending: Vec<TexOp>,
+    /// Largest texture side the GPU supports (set by the platform layer).
+    pub max_size: u32,
 }
 
 impl Default for Assets {
@@ -28,7 +48,7 @@ impl Default for Assets {
 
 impl Assets {
     pub fn new() -> Self {
-        let mut a = Self { sizes: Vec::new(), by_path: HashMap::new(), pending: Vec::new() };
+        let mut a = Self { infos: Vec::new(), by_path: HashMap::new(), pending: Vec::new(), max_size: 4096 };
         let white = a.register(TextureData { width: 1, height: 1, nearest: true, pixels: vec![255; 4] });
         let font = a.register(font::atlas());
         debug_assert_eq!((white, font), (TEX_WHITE, TEX_FONT));
@@ -36,21 +56,67 @@ impl Assets {
     }
 
     fn register(&mut self, data: TextureData) -> u32 {
-        let id = self.sizes.len() as u32;
-        self.sizes.push((data.width, data.height));
-        self.pending.push((id, data));
+        let id = self.infos.len() as u32;
+        self.infos.push((data.width, data.height, TexKind::Image));
+        self.pending.push(TexOp::Upload { id, data });
         id
     }
 
     pub fn size(&self, id: u32) -> Option<(u32, u32)> {
-        self.sizes.get(id as usize).copied()
+        self.infos.get(id as usize).map(|&(w, h, _)| (w, h))
+    }
+
+    pub fn kind(&self, id: u32) -> Option<TexKind> {
+        self.infos.get(id as usize).map(|&(_, _, k)| k)
+    }
+
+    fn check_size(&self, w: u32, h: u32) -> Result<(), String> {
+        if w == 0 || h == 0 || w > self.max_size || h > self.max_size {
+            return Err(format!("size {w}x{h} must be between 1 and {} on each side", self.max_size));
+        }
+        Ok(())
+    }
+
+    fn create(&mut self, w: u32, h: u32, nearest: bool, kind: TexKind) -> Result<u32, String> {
+        self.check_size(w, h)?;
+        let id = self.infos.len() as u32;
+        self.infos.push((w, h, kind));
+        self.pending.push(TexOp::Create { id, width: w, height: h, nearest, render_target: kind == TexKind::Canvas });
+        Ok(id)
+    }
+
+    /// A render target that can also be sampled like any other texture.
+    pub fn create_canvas(&mut self, w: u32, h: u32, nearest: bool) -> Result<u32, String> {
+        self.create(w, h, nearest, TexKind::Canvas)
+    }
+
+    /// An empty texture whose pixels you upload with [`Assets::update_texture`].
+    pub fn create_texture(&mut self, w: u32, h: u32, nearest: bool) -> Result<u32, String> {
+        self.create(w, h, nearest, TexKind::Dynamic)
+    }
+
+    /// Queues an RGBA8 upload of the `w` x `h` rectangle at `(x, y)`.
+    pub fn update_texture(&mut self, id: u32, x: u32, y: u32, w: u32, h: u32, bytes: Vec<u8>) -> Result<(), String> {
+        let (tw, th, kind) = *self.infos.get(id as usize).ok_or_else(|| format!("unknown texture {id}"))?;
+        if kind != TexKind::Dynamic {
+            return Err("only textures made with gfx.texture() can be updated".into());
+        }
+        if w == 0 || h == 0 || x.checked_add(w).is_none_or(|e| e > tw) || y.checked_add(h).is_none_or(|e| e > th) {
+            return Err(format!("rectangle {w}x{h} at ({x}, {y}) does not fit in the {tw}x{th} texture"));
+        }
+        let need = w as usize * h as usize * 4;
+        if bytes.len() != need {
+            return Err(format!("expected {need} bytes of RGBA8 for {w}x{h}, got {}", bytes.len()));
+        }
+        self.pending.push(TexOp::Update { id, x, y, width: w, height: h, bytes });
+        Ok(())
     }
 
     /// Loads (or returns the cached) PNG at `path`.
     pub fn load_image(&mut self, vfs: &Vfs, path: &str, nearest: bool) -> Result<(u32, u32, u32), String> {
         let key = (path.to_string(), nearest);
         if let Some(&id) = self.by_path.get(&key) {
-            let (w, h) = self.sizes[id as usize];
+            let (w, h) = self.size(id).unwrap();
             return Ok((id, w, h));
         }
         let bytes = vfs.read(path).ok_or_else(|| format!("image not found: {path}"))?;
@@ -63,7 +129,7 @@ impl Assets {
     }
 
     /// Textures decoded since the last call, ready for GPU upload.
-    pub fn take_pending(&mut self) -> Vec<(u32, TextureData)> {
+    pub fn take_pending(&mut self) -> Vec<TexOp> {
         std::mem::take(&mut self.pending)
     }
 }
@@ -89,6 +155,30 @@ pub fn decode_png(bytes: &[u8]) -> Result<TextureData, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn canvases_and_dynamic_textures() {
+        let mut a = Assets::new();
+        a.take_pending();
+        let c = a.create_canvas(64, 32, true).unwrap();
+        let t = a.create_texture(4, 2, false).unwrap();
+        assert_eq!((a.size(c), a.kind(c)), (Some((64, 32)), Some(TexKind::Canvas)));
+        assert_eq!(a.kind(t), Some(TexKind::Dynamic));
+        assert!(a.create_canvas(0, 8, true).is_err());
+        assert!(a.create_canvas(a.max_size + 1, 8, true).is_err());
+        // update validation
+        assert!(a.update_texture(t, 0, 0, 4, 2, vec![0; 32]).is_ok());
+        assert!(a.update_texture(t, 2, 1, 2, 1, vec![0; 8]).is_ok());
+        assert!(a.update_texture(t, 3, 0, 2, 1, vec![0; 8]).is_err(), "overflows the right edge");
+        assert!(a.update_texture(t, 0, 0, 4, 2, vec![0; 31]).is_err(), "wrong byte count");
+        assert!(a.update_texture(c, 0, 0, 1, 1, vec![0; 4]).is_err(), "canvases are GPU-only");
+        assert!(a.update_texture(999, 0, 0, 1, 1, vec![0; 4]).is_err());
+        assert!(a.update_texture(t, u32::MAX, 0, 2, 1, vec![0; 8]).is_err(), "no overflow");
+        let ops = a.take_pending();
+        assert!(matches!(ops[0], TexOp::Create { render_target: true, .. }));
+        assert!(matches!(ops[1], TexOp::Create { render_target: false, .. }));
+        assert_eq!(ops.len(), 4, "2 creates + 2 valid updates, in call order");
+    }
 
     fn encode(w: u32, h: u32, ct: png::ColorType, data: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();

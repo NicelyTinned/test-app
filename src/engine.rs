@@ -4,9 +4,11 @@
 
 use crate::{
     config::Config,
+    display,
     input::{InputEvent, Phase},
     script::Script,
     shared::{Shared, TimeInfo, WindowInfo},
+    storage::Storage,
     vfs::Vfs,
 };
 use std::rc::Rc;
@@ -30,7 +32,13 @@ impl Engine {
     /// Boots the VM and runs `main.luau` top-level code (which may call
     /// `engine.config`). `game.load` runs later, in [`Engine::start`].
     pub fn new(vfs: Vfs) -> Self {
-        let shared = Rc::new(Shared::new(vfs));
+        Self::with_storage(vfs, Storage::in_memory())
+    }
+
+    /// Like [`Engine::new`] with a save-game store (persistent when it has a
+    /// directory). Storage is available to the game's top-level code.
+    pub fn with_storage(vfs: Vfs, storage: Storage) -> Self {
+        let shared = Rc::new(Shared::new(vfs, storage));
         let script = Script::boot(&shared);
         Self {
             shared,
@@ -68,15 +76,46 @@ impl Engine {
         self.shared.quit.get()
     }
 
+    /// Size of the area scripts draw into: the virtual resolution when one is
+    /// set, otherwise the window in logical points.
+    pub fn view_size(&self) -> (f32, f32) {
+        match self.shared.display.get().virtual_size {
+            Some((w, h)) => (w as f32, h as f32),
+            None => {
+                let w = self.shared.window.get();
+                (w.width, w.height)
+            }
+        }
+    }
+
     /// Sets the logical window size (points) and DPI scale.
     pub fn set_window(&mut self, width: f32, height: f32, scale: f32) {
         let old = self.shared.window.get();
-        let new = WindowInfo { width: width.max(1.0), height: height.max(1.0), scale: scale.max(0.1) };
+        let (width, height, scale) = (width.max(1.0), height.max(1.0), scale.max(0.1));
+        let new = WindowInfo {
+            width,
+            height,
+            scale,
+            phys_width: (width * scale).round().max(1.0),
+            phys_height: (height * scale).round().max(1.0),
+        };
         self.shared.window.set(new);
-        self.shared.draw.borrow_mut().set_view(new.width, new.height);
-        if self.started && (old.width != new.width || old.height != new.height) {
+        let (vw, vh) = self.view_size();
+        self.shared.draw.borrow_mut().set_view(vw, vh);
+        let virtual_mode = self.shared.display.get().virtual_size.is_some();
+        if self.started && !virtual_mode && (old.width != new.width || old.height != new.height) {
             self.script.call_resize(new.width, new.height);
         }
+    }
+
+    /// Window position (logical points) -> game coordinates.
+    fn to_view(&self, x: f32, y: f32) -> (f32, f32) {
+        let d = self.shared.display.get();
+        if d.virtual_size.is_none() {
+            return (x, y);
+        }
+        let w = self.shared.window.get();
+        display::window_to_virtual(&d, w.phys_width, w.phys_height, x * w.scale, y * w.scale)
     }
 
     /// Calls `game.load()`. Call once the window size is known.
@@ -97,8 +136,23 @@ impl Engine {
         self.start();
     }
 
+    /// Pointer event in window coordinates (logical points); mapped into game
+    /// coordinates when a virtual resolution is active.
     pub fn pointer_event(&mut self, phase: Phase, id: u64, x: f32, y: f32) {
+        let (x, y) = self.to_view(x, y);
         self.shared.input.borrow_mut().pointer_event(phase, id, x, y);
+    }
+
+    /// Mouse hover position in window coordinates (logical points).
+    pub fn mouse_move(&mut self, x: f32, y: f32) {
+        let p = self.to_view(x, y);
+        self.shared.input.borrow_mut().mouse = p;
+    }
+
+    pub fn wheel(&mut self, dx: f32, dy: f32) {
+        let mut i = self.shared.input.borrow_mut();
+        i.wheel.0 += dx;
+        i.wheel.1 += dy;
     }
 
     pub fn key_event(&mut self, name: &'static str, down: bool) {
@@ -109,7 +163,7 @@ impl Engine {
     /// recording into the shared [`crate::gfx::DrawList`].
     pub fn frame(&mut self, dt: f32) {
         let dt = if dt.is_finite() { dt.clamp(0.0, MAX_FRAME_DT) } else { 0.0 };
-        let win = self.shared.window.get();
+        let (view_w, view_h) = self.view_size();
 
         let t = self.shared.time.get();
         let (now, frame) = (t.now + dt as f64, t.frame + 1);
@@ -123,7 +177,12 @@ impl Engine {
         }
         self.shared.time.set(TimeInfo { now, dt, frame, fps });
 
-        self.shared.draw.borrow_mut().begin_frame(win.width, win.height);
+        {
+            let mut d = self.shared.draw.borrow_mut();
+            d.begin_frame(view_w, view_h);
+            d.set_present(self.shared.display.get());
+            d.time = now as f32;
+        }
 
         // Swap the event queue out so no RefCell borrow is held during script calls.
         {
@@ -164,9 +223,12 @@ impl Engine {
 
 /// Full-screen error report, readable on a phone, replacing the broken frame.
 fn draw_error_overlay(shared: &Shared, msg: &str) {
-    let win = shared.window.get();
     let mut d = shared.draw.borrow_mut();
+    // Back to the main surface with default state, whatever the script left behind.
+    let _ = d.set_target(None, None);
     d.reset_camera();
+    let (vw, vh) = d.view();
+    let win = crate::shared::WindowInfo { width: vw, height: vh, ..shared.window.get() };
     d.rect(0.0, 0.0, win.width, win.height, 0x300a0aff, 0.0);
     let size = if win.width < 600.0 { 10.0 } else { 14.0 };
     let margin = 12.0;

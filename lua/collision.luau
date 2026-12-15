@@ -52,11 +52,37 @@ end
 
 -- Axis-separated movement against a dense array of solid Rect-like objects.
 -- Mutates entity.x/y and returns (hit_x, hit_y, collider_x, collider_y).
+-- Moves `entity` by (dx, dy) and stops it flush against solids: x is resolved
+-- first, then y. Each axis is *swept*: a fast mover cannot tunnel through a thin
+-- wall, and it stops at the nearest solid in its path. Solids with
+-- `solid == false` are ignored. Returns hit_x, hit_y, collider_x, collider_y.
+-- (An entity that already overlaps a solid is pushed out in the movement
+-- direction, as before.)
 function Collision.move_and_collide(entity: any, dx: number, dy: number, solids: { any }): (boolean, boolean, any?, any?)
-	local hit_x, hit_y, collider_x, collider_y = false, false, nil, nil
 	local w, h = entity.w or 0, entity.h or 0
-	entity.x += dx
+	local hit_x, hit_y, collider_x, collider_y = false, false, nil, nil
+
 	if dx ~= 0 then
+		local x0 = entity.x
+		local target = x0 + dx
+		for _, solid in solids do
+			if solid ~= entity and solid.solid ~= false
+				and entity.y < solid.y + solid.h and entity.y + h > solid.y then
+				if dx > 0 then
+					local limit = solid.x - w
+					if solid.x >= x0 + w and limit < target then
+						target, hit_x, collider_x = limit, true, solid
+					end
+				else
+					local limit = solid.x + solid.w
+					if solid.x + solid.w <= x0 and limit > target then
+						target, hit_x, collider_x = limit, true, solid
+					end
+				end
+			end
+		end
+		entity.x = target
+		-- Fallback for entities that started embedded in a solid.
 		for _, solid in solids do
 			if solid ~= entity and solid.solid ~= false and Collision.rect_rect(entity, solid) then
 				hit_x, collider_x = true, collider_x or solid
@@ -65,8 +91,27 @@ function Collision.move_and_collide(entity: any, dx: number, dy: number, solids:
 			end
 		end
 	end
-	entity.y += dy
+
 	if dy ~= 0 then
+		local y0 = entity.y
+		local target = y0 + dy
+		for _, solid in solids do
+			if solid ~= entity and solid.solid ~= false
+				and entity.x < solid.x + solid.w and entity.x + w > solid.x then
+				if dy > 0 then
+					local limit = solid.y - h
+					if solid.y >= y0 + h and limit < target then
+						target, hit_y, collider_y = limit, true, solid
+					end
+				else
+					local limit = solid.y + solid.h
+					if solid.y + solid.h <= y0 and limit > target then
+						target, hit_y, collider_y = limit, true, solid
+					end
+				end
+			end
+		end
+		entity.y = target
 		for _, solid in solids do
 			if solid ~= entity and solid.solid ~= false and Collision.rect_rect(entity, solid) then
 				hit_y, collider_y = true, collider_y or solid
@@ -75,6 +120,7 @@ function Collision.move_and_collide(entity: any, dx: number, dy: number, solids:
 			end
 		end
 	end
+
 	return hit_x, hit_y, collider_x, collider_y
 end
 

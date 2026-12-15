@@ -42,6 +42,10 @@ pub struct InputState {
     pub keys_pressed: Vec<&'static str>,
     pub keys_released: Vec<&'static str>,
     pub events: Vec<InputEvent>,
+    /// Last known mouse position (game coordinates), even when no button is down.
+    pub mouse: (f32, f32),
+    /// Scroll accumulated this frame.
+    pub wheel: (f32, f32),
 }
 
 impl InputState {
@@ -87,6 +91,7 @@ impl InputState {
         self.pressed_pointer = None;
         self.keys_pressed.clear();
         self.keys_released.clear();
+        self.wheel = (0.0, 0.0);
     }
 
     pub fn key_held(&self, name: &str) -> bool {
