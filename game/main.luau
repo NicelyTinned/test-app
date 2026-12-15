@@ -4,117 +4,120 @@ engine.config({
     resolution = { 960, 540 },
 })
 
-local Assets = require("@engine/assets")
 local Sheet = require("@engine/sheet")
 local Collision = require("@engine/collision")
 local InputMap = require("@engine/input_map")
 
-local SCREEN_W = 960
-local SCREEN_H = 540
+-- ============================================
+-- CONFIGURATION
+-- ============================================
 
--- Sprite frame sizes
-local IDLE_W = 34
-local IDLE_H = 36
+local W, H = 960, 540
 
-local MOVE_W = 41
-local MOVE_H = 34
+local IDLE_W, IDLE_H = 34, 36
+local MOVE_W, MOVE_H = 41, 34
+local FALL_W, FALL_H = 38, 46
+local RISE_W, RISE_H = 48, 37
 
--- Character display size
-local DRAW_W = 64
-local DRAW_H = 64
+local SPRITE_SCALE = 2
 
--- Physics
-local WALK_SPEED = 230
-local GRAVITY = 1700
+local IDLE_FPS = 5
+local MOVE_FPS = 10
+local FALL_FPS = 7
+local RISE_FPS = 7
+
+local WALK_SPEED = 240
+local GRAVITY = 1600
 local MAX_FALL_SPEED = 950
 
-local WALK_FPS = 10
-local IDLE_FPS = 5
-
 -- Joystick
-local JOY_X = 112
+local JOY_X = 105
 local JOY_Y = 438
-local JOY_RADIUS = 72
-local JOY_TRAVEL = 39
-local JOY_DEADZONE = 0.18
+local JOY_RADIUS = 62
+local JOY_TRAVEL = 36
+local JOY_DEADZONE = 0.15
 
--- Assets
-local assets = Assets.new()
+-- ============================================
+-- HELPERS
+-- ============================================
 
-local sprites = {
-    idle_left = assets:sheet(
-        "spr/player_idle_left.png",
-        IDLE_W,
-        IDLE_H,
-        "nearest"
-    ),
-
-    idle_right = assets:sheet(
-        "spr/player_idle_right.png",
-        IDLE_W,
-        IDLE_H,
-        "nearest"
-    ),
-
-    move_left = assets:sheet(
-        "spr/player_move_left.png",
-        MOVE_W,
-        MOVE_H,
-        "nearest"
-    ),
-
-    move_right = assets:sheet(
-        "spr/player_move_right.png",
-        MOVE_W,
-        MOVE_H,
-        "nearest"
-    ),
-}
-
--- Create looping animations from all frames in each sheet
-local function make_animation(sheet, fps)
-    local frames = table.create(sheet.count)
-
-    for i = 0, sheet.count - 1 do
-        frames[i + 1] = i
-    end
-
-    return Sheet.anim(frames, fps, true)
+local function clamp(v, min_v, max_v)
+    return math.max(min_v, math.min(max_v, v))
 end
 
-local animations = {
-    idle_left = make_animation(sprites.idle_left, IDLE_FPS),
-    idle_right = make_animation(sprites.idle_right, IDLE_FPS),
+local function make_frames(count)
+    local frames = {}
 
-    move_left = make_animation(sprites.move_left, WALK_FPS),
-    move_right = make_animation(sprites.move_right, WALK_FPS),
-}
+    for i = 0, count - 1 do
+        table.insert(frames, i)
+    end
 
--- Keyboard controls
+    return frames
+end
+
+-- ============================================
+-- INPUT
+-- ============================================
+
 local keys = InputMap.new()
 
 keys:bind("left", { "a", "left" })
 keys:bind("right", { "d", "right" })
 
--- Platforms
-local platforms = {
-    { x = 0, y = 350, w = 260, h = 22, solid = true },
-    { x = 295, y = 392, w = 225, h = 22, solid = true },
-    { x = 555, y = 434, w = 225, h = 22, solid = true },
+local joystick_pointer_id = nil
+local joystick_axis = 0
 
-    { x = 0, y = 506, w = SCREEN_W, h = 34, solid = true },
+local function joystick_contains(x, y)
+    local dx = x - JOY_X
+    local dy = y - JOY_Y
 
-    -- Invisible side boundaries
-    { x = -24, y = -200, w = 24, h = 900, solid = true },
-    { x = SCREEN_W, y = -200, w = 24, h = 900, solid = true },
-}
+    local radius = JOY_RADIUS + 24
 
--- Player
-local PLAYER_W = 27
-local PLAYER_H = 44
+    return dx * dx + dy * dy <= radius * radius
+end
+
+local function update_joystick(x)
+    local axis = clamp(
+        (x - JOY_X) / JOY_TRAVEL,
+        -1,
+        1
+    )
+
+    if math.abs(axis) < JOY_DEADZONE then
+        axis = 0
+    end
+
+    joystick_axis = axis
+end
+
+-- ============================================
+-- SPRITES
+-- ============================================
+
+local idle_sheet
+local move_sheet
+local fall_sheet
+local rise_sheet
+
+local idle_anim
+local move_anim
+local fall_anim
+local rise_anim
+
+local active_sheet
+local active_anim
+
+local animation_type = "idle"
+
+-- ============================================
+-- PLAYER
+-- ============================================
+
+local PLAYER_W = 28
+local PLAYER_H = 46
 
 local player = {
-    x = 72,
+    x = 75,
     y = 350 - PLAYER_H,
 
     w = PLAYER_W,
@@ -123,109 +126,235 @@ local player = {
     vx = 0,
     vy = 0,
 
-    grounded = false,
-    facing = "right",
+    grounded = true,
+    facing_left = false,
 }
 
-local active_animation_key = "idle_right"
-local active_animation = animations[active_animation_key]
+-- ============================================
+-- LEVEL
+-- ============================================
 
-local joystick_pointer = nil
-local joystick_axis = 0
+local platforms = {
+    {
+        x = 0,
+        y = 350,
+        w = 260,
+        h = 22,
+        solid = true,
+        visible = true,
+    },
 
-local function clamp(value, low, high)
-    return math.max(low, math.min(high, value))
+    {
+        x = 295,
+        y = 392,
+        w = 225,
+        h = 22,
+        solid = true,
+        visible = true,
+    },
+
+    {
+        x = 555,
+        y = 434,
+        w = 225,
+        h = 22,
+        solid = true,
+        visible = true,
+    },
+
+    {
+        x = 0,
+        y = 506,
+        w = W,
+        h = 34,
+        solid = true,
+        visible = true,
+    },
+
+    -- Invisible boundaries
+    {
+        x = -40,
+        y = -100,
+        w = 40,
+        h = 800,
+        solid = true,
+    },
+
+    {
+        x = W,
+        y = -100,
+        w = 40,
+        h = 800,
+        solid = true,
+    },
+}
+
+-- ============================================
+-- ANIMATION SWITCHING
+-- ============================================
+
+local function set_animation(kind)
+    if animation_type == kind then
+        return
+    end
+
+    animation_type = kind
+
+    if kind == "idle" then
+        active_sheet = idle_sheet
+        active_anim = idle_anim
+
+    elseif kind == "move" then
+        active_sheet = move_sheet
+        active_anim = move_anim
+
+    elseif kind == "fall" then
+        active_sheet = fall_sheet
+        active_anim = fall_anim
+
+    elseif kind == "rise" then
+        active_sheet = rise_sheet
+        active_anim = rise_anim
+    end
+
+    active_anim:reset()
 end
 
-local function point_in_joystick(px, py)
-    local dx = px - JOY_X
-    local dy = py - JOY_Y
+-- ============================================
+-- GAME
+-- ============================================
 
-    return dx * dx + dy * dy <= (JOY_RADIUS * 1.35) ^ 2
+local game = {}
+
+function game.load()
+    -- Load textures
+    local idle_tex = gfx.image(
+        "spr/player_idle_right.png",
+        "nearest"
+    )
+
+    local move_tex = gfx.image(
+        "spr/player_move_right.png",
+        "nearest"
+    )
+
+    local fall_tex = gfx.image(
+        "spr/player_fall.png",
+        "nearest"
+    )
+
+    local rise_tex = gfx.image(
+        "spr/player_rise.png",
+        "nearest"
+    )
+
+    -- Create sprite sheets
+    idle_sheet = Sheet.new(
+        idle_tex,
+        IDLE_W,
+        IDLE_H
+    )
+
+    move_sheet = Sheet.new(
+        move_tex,
+        MOVE_W,
+        MOVE_H
+    )
+
+    fall_sheet = Sheet.new(
+        fall_tex,
+        FALL_W,
+        FALL_H
+    )
+
+    rise_sheet = Sheet.new(
+        rise_tex,
+        RISE_W,
+        RISE_H
+    )
+
+    -- Create animations
+    idle_anim = Sheet.anim(
+        make_frames(idle_sheet.count),
+        IDLE_FPS
+    )
+
+    move_anim = Sheet.anim(
+        make_frames(move_sheet.count),
+        MOVE_FPS
+    )
+
+    -- Falling animation
+    fall_anim = Sheet.anim(
+        { 0, 1, 2, 1 },
+        FALL_FPS
+    )
+
+    -- Rising animation
+    rise_anim = Sheet.anim(
+        { 0, 1, 2 },
+        RISE_FPS
+    )
+
+    active_sheet = idle_sheet
+    active_anim = idle_anim
+    animation_type = "idle"
 end
 
--- Touch joystick
-local function read_joystick()
-    local count = input.pointer_count()
+-- ============================================
+-- TOUCH JOYSTICK
+-- ============================================
 
-    if joystick_pointer ~= nil then
-        if joystick_pointer <= count then
-            local px, py = input.pointer(joystick_pointer)
+function game.pointer(
+    phase: string,
+    id: number,
+    x: number,
+    y: number
+)
+    if phase == "down" then
+        if joystick_pointer_id == nil
+            and joystick_contains(x, y) then
 
-            if px ~= nil and py ~= nil then
-                local value = clamp(
-                    (px - JOY_X) / JOY_TRAVEL,
-                    -1,
-                    1
-                )
-
-                if math.abs(value) < JOY_DEADZONE then
-                    value = 0
-                end
-
-                return value
-            end
+            joystick_pointer_id = id
+            update_joystick(x)
         end
 
-        joystick_pointer = nil
-    end
+    elseif phase == "move" then
+        if id == joystick_pointer_id then
+            update_joystick(x)
+        end
 
-    for i = 1, count do
-        local px, py = input.pointer(i)
-
-        if px ~= nil and py ~= nil
-            and point_in_joystick(px, py) then
-
-            joystick_pointer = i
-
-            local value = clamp(
-                (px - JOY_X) / JOY_TRAVEL,
-                -1,
-                1
-            )
-
-            if math.abs(value) < JOY_DEADZONE then
-                value = 0
-            end
-
-            return value
+    elseif phase == "up" or phase == "cancel" then
+        if id == joystick_pointer_id then
+            joystick_pointer_id = nil
+            joystick_axis = 0
         end
     end
-
-    return 0
 end
 
--- Switch animation
-local function set_animation(key)
-    if active_animation_key ~= key then
-        active_animation_key = key
-        active_animation = animations[key]
-        active_animation:reset()
+-- ============================================
+-- UPDATE
+-- ============================================
+
+function game.update(dt: number)
+    dt = clamp(dt, 0, 1 / 30)
+
+    -- Get movement input
+    local axis = keys:axis("left", "right")
+
+    if axis == 0 then
+        axis = joystick_axis
     end
-end
-
--- Update
-function update(dt)
-    dt = clamp(dt, 0, 1 / 20)
-
-    local keyboard_axis = keys:axis("left", "right")
-    local touch_axis = read_joystick()
-
-    local move_axis =
-        if keyboard_axis ~= 0 then keyboard_axis
-        else touch_axis
-
-    joystick_axis = touch_axis
 
     -- Facing direction
-    if move_axis < -0.05 then
-        player.facing = "left"
-    elseif move_axis > 0.05 then
-        player.facing = "right"
+    if axis < -0.05 then
+        player.facing_left = true
+    elseif axis > 0.05 then
+        player.facing_left = false
     end
 
     -- Horizontal movement
-    player.vx = move_axis * WALK_SPEED
+    player.vx = axis * WALK_SPEED
 
     -- Gravity
     player.vy = math.min(
@@ -246,56 +375,83 @@ function update(dt)
     end
 
     if hit_y then
-        if player.vy > 0 then
-            player.grounded = true
-        end
-
+        player.grounded = player.vy > 0
         player.vy = 0
     else
         player.grounded = false
     end
 
-    -- Idle or moving animation
-    local moving = math.abs(move_axis) > 0.05
+    -- Animation selection
+    local moving = math.abs(axis) > 0.05
 
-    local animation_key =
-        if moving then "move_" .. player.facing
-        else "idle_" .. player.facing
+    if not player.grounded then
+        if player.vy < 0 then
+            set_animation("rise")
+        else
+            set_animation("fall")
+        end
 
-    set_animation(animation_key)
+    elseif moving then
+        set_animation("move")
 
-    active_animation:update(dt)
+    else
+        set_animation("idle")
+    end
+
+    -- Update animation
+    active_anim:update(dt)
 end
 
--- Background
+-- ============================================
+-- BACKGROUND
+-- ============================================
+
 local function draw_background()
-    gfx.rect(
-        0,
-        0,
-        SCREEN_W,
-        SCREEN_H,
-        0x17243aff
+    gfx.clear(0x17243aff)
+
+    gfx.circle(
+        790, 90, 36,
+        0xffd78aff
     )
 
-    gfx.circle(790, 92, 34, 0xffd78aff)
+    gfx.circle(
+        150, 310, 115,
+        0x243b59ff
+    )
 
-    gfx.circle(150, 278, 105, 0x243b59ff)
-    gfx.circle(380, 296, 130, 0x203653ff)
-    gfx.circle(710, 300, 150, 0x1e314eff)
+    gfx.circle(
+        390, 320, 140,
+        0x203653ff
+    )
+
+    gfx.circle(
+        730, 325, 155,
+        0x1e314eff
+    )
 
     gfx.text(
-        "Explore the platforms",
-        30,
-        24,
-        16,
+        "EXPLORE THE WORLD",
+        24, 22, 16,
         0xf1f5ffff
     )
 end
 
--- Platforms
+-- ============================================
+-- PLATFORMS
+-- ============================================
+
 local function draw_platforms()
     for _, p in platforms do
-        if p.x >= 0 then
+        if p.visible then
+            gfx.rrect(
+                p.x,
+                p.y + 5,
+                p.w,
+                p.h,
+                5,
+                0x17243aff
+            )
+
             gfx.rrect(
                 p.x,
                 p.y,
@@ -316,64 +472,83 @@ local function draw_platforms()
     end
 end
 
--- Player
+-- ============================================
+-- PLAYER DRAWING
+-- ============================================
+
 local function draw_player()
+    local draw_w = active_sheet.fw * SPRITE_SCALE
+    local draw_h = active_sheet.fh * SPRITE_SCALE
+
+    -- Center sprite horizontally
     local draw_x =
-        player.x + player.w * 0.5 - DRAW_W * 0.5
+        player.x + player.w * 0.5 - draw_w * 0.5
 
+    -- Align sprite feet with collision box
     local draw_y =
-        player.y + player.h - DRAW_H
+        player.y + player.h - draw_h
 
-    active_animation:draw(
-        sprites[active_animation_key],
+    -- Mirror when facing left
+    active_anim:draw(
+        active_sheet,
         draw_x,
         draw_y,
-        DRAW_W,
-        DRAW_H
+        draw_w,
+        draw_h,
+        nil,
+        nil,
+        player.facing_left
     )
 end
 
--- Joystick
+-- ============================================
+-- JOYSTICK DRAWING
+-- ============================================
+
 local function draw_joystick()
+    local knob_x =
+        JOY_X + joystick_axis * JOY_TRAVEL
+
     gfx.circle(
         JOY_X,
         JOY_Y,
         JOY_RADIUS,
-        0x101827a8
+        0x111927bb
     )
 
-    gfx.circle(
+    gfx.ring(
         JOY_X,
         JOY_Y,
-        JOY_RADIUS - 5,
-        0x35465eaa
+        JOY_RADIUS,
+        4,
+        0x8aa4c6aa
     )
 
     gfx.text(
-        "L",
-        JOY_X - 52,
+        "<",
+        JOY_X - 43,
         JOY_Y - 7,
-        17,
+        16,
         0xdce8f7ff
     )
 
     gfx.text(
-        "R",
-        JOY_X + 39,
+        ">",
+        JOY_X + 34,
         JOY_Y - 7,
-        17,
+        16,
         0xdce8f7ff
     )
 
     gfx.circle(
-        JOY_X + joystick_axis * JOY_TRAVEL,
+        knob_x,
         JOY_Y,
-        22,
+        20,
         0x8bd9c8ff
     )
 
     gfx.circle(
-        JOY_X + joystick_axis * JOY_TRAVEL - 5,
+        knob_x - 5,
         JOY_Y - 6,
         6,
         0xdfffffff
@@ -381,30 +556,30 @@ local function draw_joystick()
 
     gfx.text(
         "MOVE",
-        JOY_X - 20,
-        JOY_Y + 83,
+        JOY_X - 16,
+        JOY_Y + 76,
         11,
         0xb9c8dcff
     )
 end
 
--- Draw
-function draw()
+-- ============================================
+-- DRAW
+-- ============================================
+
+function game.draw()
     draw_background()
     draw_platforms()
     draw_player()
     draw_joystick()
 
     gfx.text(
-        "A / D or arrows also work",
-        690,
-        488,
+        "A / D OR ARROW KEYS",
+        720,
+        490,
         12,
         0xb9c8dcff
     )
 end
 
-return {
-    update = update,
-    draw = draw,
-}
+return game
