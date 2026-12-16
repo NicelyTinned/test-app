@@ -49,8 +49,8 @@ local SHORT_JUMP_CUT = 235
 local COYOTE_TIME = 0.12
 local JUMP_BUFFER_TIME = 0.14
 
-local HIT_KNOCKBACK_X = 475
-local HIT_KNOCKBACK_Y = 590
+local HIT_KNOCKBACK_X = 400
+local HIT_KNOCKBACK_Y = 520
 local HIT_LOCK_TIME = 0.36
 local STUN_SLIDE_TIME = 0.30
 local INVINCIBILITY_FAILSAFE = 2.7
@@ -59,6 +59,33 @@ local GROUND_SLASH_FPS = 15
 local AIR_SLASH_FPS = 21
 local SLASH_COOLDOWN = 0.18
 local SLASH_RANGE = 190
+
+-- Lives, health and recovery windows.
+local MAX_LIVES = 3
+local PLAYER_MAX_HP = 100
+-- One-knob difficulty: multiplies every hit the player takes (1.0 = as tuned,
+-- 1.5 = harder, 0.7 = easier). Per-attack values live in spawn_boss_pattern.
+local DAMAGE_SCALE = 1.0
+local POST_HIT_GRACE = 0.9      -- extra i-frames after landing from a knockback
+local RESPAWN_GRACE = 2.0       -- i-frames after losing a life
+local RESTART_DELAY = 1.2       -- stops button-mashing from skipping the end screen
+
+-- Jump pads: a launch far above a normal jump. Slashing while pad-launched
+-- is a CRIT on the boss.
+local PAD_LAUNCH_SPEED = 1150
+local PAD_COOLDOWN = 0.35
+local CRIT_MULTIPLIER = 1.6
+
+-- Falling "Healing Brush" drops.
+local HEAL_AMOUNT = 30
+local HEAL_RADIUS = 17
+local HEAL_FALL_SPEED = 150
+local HEAL_GROUND_LIFE = 14
+local HEAL_INTERVAL = 16
+local HEAL_LOW_HP_INTERVAL = 6
+
+-- Camera. The boss fight is framed much closer than before (was 0.40).
+local BOSS_ZOOM = 0.82
 
 -- ============================================================
 -- SCREEN-SPACE CONTROLS
@@ -105,6 +132,21 @@ local function overlaps(ax: number, ay: number, aw: number, ah: number, bx: numb
     return ax < bx + bw and ax + aw > bx and ay < by + bh and ay + ah > by
 end
 
+local function with_alpha(color: number, alpha: number): number
+    return math.floor(color / 256) * 256 + clamp(math.floor(alpha), 0, 255)
+end
+
+local function text_center(text: string, cx: number, y: number, size: number, color: number)
+    gfx.text(text, cx - #text * size * 0.32, y, size, color)
+end
+
+local function rect_hits_circle(rx: number, ry: number, rw: number, rh: number, cx: number, cy: number, r: number): boolean
+    local qx = clamp(cx, rx, rx + rw)
+    local qy = clamp(cy, ry, ry + rh)
+    local dx, dy = cx - qx, cy - qy
+    return dx * dx + dy * dy <= r * r
+end
+
 -- ============================================================
 -- INPUT MAP
 -- ============================================================
@@ -114,6 +156,7 @@ keys:bind("left", { "a", "left" })
 keys:bind("right", { "d", "right" })
 keys:bind("jump", { "space", "w", "up" })
 keys:bind("slash", { "x", "j", "z" })
+keys:bind("restart", { "r" })
 
 local joystick_pointer_id: number? = nil
 local jump_pointer_id: number? = nil
@@ -180,9 +223,32 @@ local player: any = {
     attack_combo_next = 1,
     slash_cooldown = 0,
 
-    hp = 150,
-    max_hp = 150,
+    hp = PLAYER_MAX_HP,
+    max_hp = PLAYER_MAX_HP,
+
+    dead = false,
+    pad_launch = false,
 }
+
+-- Everything about the current run lives in one table (keeps the file well
+-- under Luau's 200-local limit and makes restarting a single reset).
+local run: any = {
+    state = "playing", -- "playing" | "gameover" | "victory"
+    state_time = 0,
+    clock = 0,
+    lives = MAX_LIVES,
+    zoom_kick = 0,
+    banner = nil,
+    pickups = {},
+    popups = {},
+    pickup_timer = 10,
+    clear_hazards = false,
+    tap = false,
+}
+
+local function show_banner(title: string, sub: string, duration: number, color: number)
+    run.banner = { title = title, sub = sub, timer = duration, max = duration, color = color }
+end
 
 -- Damage uses a compact centre box, not the transparent sprite silhouette.
 -- Movement/platform collision still uses the full body rectangle above.
@@ -227,6 +293,13 @@ local platforms: { any } = {
 
 for _, platform in platforms do
     platform.solid = true
+end
+
+-- Jump pads sit on the floor between the cover blocks. They are triggers, not
+-- solids, so they are deliberately NOT in the platforms list.
+local pads: { any } = {}
+for _, px in { 640, 1350, 2140 } do
+    table.insert(pads, { x = px, y = ARENA_FLOOR - 14, w = 76, h = 14, cooldown = 0, squish = 0 })
 end
 
 -- ============================================================
@@ -279,9 +352,21 @@ local boss_focus_x = 0
 
 local function update_camera_target()
     if boss_camera_focus then
-        local half_view = W / (2 * 0.40)
-        camera_target.x = clamp((player.x + player.w * 0.5) * 0.18 + boss_focus_x * 0.82, half_view, MAP_W - half_view)
-        camera_target.y = 490
+        -- Close framing: lean toward the player (with a little look-ahead in
+        -- the facing direction) but keep the boss in view, and keep the floor
+        -- and the core both on screen.
+        local half_view = W / (2 * BOSS_ZOOM)
+        local lead = if player.facing_left then -70 else 70
+        local px = player.x + player.w * 0.5 + lead
+        local want = px * 0.72 + boss_focus_x * 0.28
+        -- Keep the boss core in frame when both fit, but the PLAYER always wins:
+        -- never let the camera leave them off-screen.
+        want = clamp(want, boss_focus_x - (half_view - 130), boss_focus_x + (half_view - 130))
+        local pcx = player.x + player.w * 0.5
+        want = clamp(want, pcx - (half_view - 110), pcx + (half_view - 110))
+        camera_target.x = clamp(want, half_view, MAP_W - half_view)
+        local py = player.y + player.h * 0.5
+        camera_target.y = clamp(600 + (py - 837) * 0.5, 540, 620)
     else
         camera_target.x = clamp(player.x + player.w * 0.5, W * 0.5, MAP_W - W * 0.5)
         camera_target.y = clamp(player.y + player.h * 0.5, H * 0.5, MAP_H - H * 0.5)
@@ -428,6 +513,150 @@ local boss: any = {
     sweep = nil,
 }
 
+-- ============================================================
+-- POPUPS, JUMP PADS, HEALING DROPS
+-- ============================================================
+
+local function add_popup(x: number, y: number, text: string, color: number, size: number)
+    table.insert(run.popups, { x = x, y = y, text = text, color = color, size = size, life = 0.85, max_life = 0.85 })
+end
+
+local function update_popups(dt: number)
+    for i = #run.popups, 1, -1 do
+        local popup = run.popups[i]
+        popup.life -= dt
+        popup.y -= 55 * dt
+        if popup.life <= 0 then table.remove(run.popups, i) end
+    end
+    if run.banner ~= nil then
+        run.banner.timer -= dt
+        if run.banner.timer <= 0 then run.banner = nil end
+    end
+end
+
+local function launch_from_pad(pad: any)
+    local cx = pad.x + pad.w * 0.5
+    player.vy = -PAD_LAUNCH_SPEED
+    player.grounded = false
+    player.pad_launch = true
+    player.jump_animation_active = true
+    player.jump_hold_time = JUMP_HOLD_TIME -- no extra hold-gravity on top of the launch
+    player.coyote_timer = 0
+    player.jump_buffer_timer = 0
+    player.landing_idle = 0
+    player.attack_state = nil
+    player.attack_hit_registered = false
+
+    pad.cooldown = PAD_COOLDOWN
+    pad.squish = 1
+    particles:burst(cx, pad.y, 26, {
+        angle = -90, spread = 55, min_speed = 150, max_speed = 400,
+        life = 0.45, life_variance = 0.12, size = 7, size_end = 0,
+        color = 0x6df0ffff, color_end = 0x6df0ff00,
+        gravity = 220, drag = 1.2, shape = "circle",
+    })
+    add_shockwave(cx, pad.y, 0x6df0ffff, 0.32, 90)
+    camera:shake(0.12, 3.0)
+    run.zoom_kick = math.min(0.14, run.zoom_kick + 0.03)
+end
+
+local function update_pads(dt: number)
+    for _, pad in pads do
+        pad.cooldown = math.max(0, pad.cooldown - dt)
+        pad.squish = math.max(0, pad.squish - dt * 4)
+        if pad.cooldown <= 0 and player.hitstun <= 0 and not player.knockback_air_pose
+            and overlaps(player.x, player.y + player.h - 14, player.w, 18, pad.x, pad.y, pad.w, pad.h) then
+            launch_from_pad(pad)
+        end
+    end
+
+    -- Short cyan trail while pad-launched so the CRIT window is readable.
+    if player.pad_launch and not player.grounded then
+        particles:emit(player.x + player.w * 0.5, player.y + player.h * 0.5, 1, {
+            angle = 90, spread = 40, min_speed = 10, max_speed = 40,
+            life = 0.3, size = 6, size_end = 0,
+            color = 0x6df0ffaa, color_end = 0x6df0ff00,
+            gravity = 0, drag = 2,
+        })
+    end
+end
+
+local function spawn_heal_drop()
+    local view_top = camera.y - H / (2 * camera.zoom) - 60
+    local px = player.x + player.w * 0.5
+    -- Land somewhere within the visible width, but not right on the player:
+    -- grabbing it should be a small decision, not a freebie.
+    local offset = math.random(140, 480) * (if math.random() < 0.5 then -1 else 1)
+    local x = clamp(px + offset, ARENA_LEFT + 80, MAP_W - 80)
+    table.insert(run.pickups, {
+        x = x, base_x = x, y = view_top, t = 0,
+        phase = math.random() * 6.28, state = "fall", life = HEAL_GROUND_LIFE,
+    })
+end
+
+local function update_pickups(dt: number)
+    if boss.active and not boss.defeated then
+        run.pickup_timer -= dt
+        -- Rubber-band: a struggling player gets help sooner.
+        if player.hp < player.max_hp * 0.4 and run.pickup_timer > HEAL_LOW_HP_INTERVAL then
+            run.pickup_timer = HEAL_LOW_HP_INTERVAL
+        end
+        if run.pickup_timer <= 0 then
+            if #run.pickups < 2 then spawn_heal_drop() end
+            run.pickup_timer = HEAL_INTERVAL
+        end
+    end
+
+    for i = #run.pickups, 1, -1 do
+        local item = run.pickups[i]
+        item.t += dt
+        local remove = false
+
+        if item.state == "fall" then
+            local prev_y = item.y
+            item.y += HEAL_FALL_SPEED * dt
+            item.x = item.base_x + math.sin(item.t * 2.4 + item.phase) * 22
+            for _, plat in platforms do
+                if plat.visible and item.x >= plat.x - 6 and item.x <= plat.x + plat.w + 6
+                    and prev_y + HEAL_RADIUS <= plat.y + 2 and item.y + HEAL_RADIUS >= plat.y then
+                    item.y = plat.y - HEAL_RADIUS
+                    item.state = "ground"
+                    item.life = HEAL_GROUND_LIFE
+                    particles:burst(item.x, plat.y - 4, 10, {
+                        angle = -90, spread = 120, min_speed = 40, max_speed = 120,
+                        life = 0.35, size = 5, size_end = 0,
+                        color = 0x8fffd0ff, color_end = 0x8fffd000,
+                        gravity = 300, drag = 1.5, shape = "circle",
+                    })
+                    break
+                end
+            end
+        else
+            item.life -= dt
+            if item.life <= 0 then remove = true end
+        end
+
+        -- Only collectable when it would actually heal, so a full-health
+        -- player can leave it for later (until it times out).
+        if not remove and player.hp < player.max_hp
+            and rect_hits_circle(player.x, player.y, player.w, player.h, item.x, item.y, HEAL_RADIUS + 8) then
+            local healed = math.min(HEAL_AMOUNT, player.max_hp - player.hp)
+            player.hp += healed
+            add_popup(item.x, item.y - 24, "+" .. tostring(healed) .. " HP", 0x8fffc8ff, 18)
+            add_shockwave(item.x, item.y, 0x8fffc8ff, 0.4, 80)
+            particles:burst(item.x, item.y, 22, {
+                angle = -90, spread = 360, min_speed = 60, max_speed = 200,
+                life = 0.5, size = 6, size_end = 0,
+                color = 0x8fffc8ff, color_end = 0x8fffc800,
+                gravity = -60, drag = 1.2, shape = "circle",
+            })
+            remove = true
+        end
+
+        if remove then table.remove(run.pickups, i) end
+    end
+end
+
 local function calm_boss()
     if boss.defeated then return end
     boss.defeated = true
@@ -452,7 +681,10 @@ local function start_boss()
     boss.active = true
     boss_camera_focus = true
     boss_focus_x = boss.x
-    boss.attack_timer = 1.25
+    boss.attack_timer = 1.6
+    run.pickup_timer = 10
+    run.zoom_kick = 0.08
+    show_banner("PHOTOSHOP FLOWERY", "Launch off the jump pads, then slash the core for CRITS", 3.6, 0xffb1eaff)
     camera:shake(0.8, 13)
     add_shockwave(boss.x, boss.y - 70, 0xffff8cdb, 1.0, 390)
     particles:burst(boss.x, boss.y - 55, 76, {
@@ -471,8 +703,77 @@ local function spawn_boss_orb(x: number, y: number, vx: number, vy: number, radi
     })
 end
 
+local function respawn_player()
+    player.x = ARENA_LEFT + 145
+    player.y = ARENA_FLOOR - player.h
+    player.vx, player.vy = 0, 0
+    player.grounded = true
+    player.hp = player.max_hp
+    player.invincible = true
+    player.invincible_timer = INVINCIBILITY_FAILSAFE - RESPAWN_GRACE
+    player.invincible_clock = 0
+    player.knockback_air_pose = false
+    player.hitstun = 0
+    player.stun_slide = 0
+    player.landing_idle = 0
+    player.attack_state = nil
+    player.attack_hit_registered = false
+    player.pad_launch = false
+    player.jump_animation_active = false
+    player.jump_buffer_timer = 0
+    restart_animation("idle")
+
+    local x = player.x + player.w * 0.5
+    local y = player.y + player.h * 0.5
+    add_shockwave(x, y, 0x8fffe0ff, 0.5, 130)
+    particles:burst(x, y, 30, {
+        angle = -90, spread = 360, min_speed = 70, max_speed = 230,
+        life = 0.6, size = 7, size_end = 0,
+        color = 0x8fffe0ff, color_end = 0x8fffe000,
+        gravity = -40, drag = 1.2, shape = "circle",
+    })
+end
+
+local function lose_life()
+    local x = player.x + player.w * 0.5
+    local y = player.y + player.h * 0.5
+    run.lives = math.max(0, run.lives - 1)
+    run.zoom_kick = 0.12
+    -- Hazards are cleared by game.update AFTER the boss update. Replacing the
+    -- tables here would pull them out from under the loops that call us.
+    run.clear_hazards = true
+    camera:shake(0.5, 9)
+    add_shockwave(x, y, 0xff83d8ff, 0.7, 220)
+    particles:burst(x, y, 70, {
+        angle = -90, spread = 360, min_speed = 90, max_speed = 360,
+        life = 0.9, life_variance = 0.3, size = 9, size_end = 0,
+        color = 0xff9bd6ff, color_end = 0xff9bd600,
+        gravity = 200, drag = 0.9, shape = "circle",
+    })
+
+    if run.lives <= 0 then
+        player.dead = true
+        player.vx, player.vy = 0, 0
+        run.state = "gameover"
+        run.state_time = 0
+        run.banner = nil
+        return
+    end
+
+    respawn_player()
+    local sub = if run.lives == 1 then "1 LIFE LEFT" else tostring(run.lives) .. " LIVES LEFT"
+    show_banner("LIFE LOST", sub, 2.4, 0xff8fb2ff)
+end
+
 local function damage_player(amount: number, source_x: number)
-    if player.invincible or player.hp <= 0 then return end
+    if run.state ~= "playing" or player.invincible or player.hp <= 0 then return end
+
+    amount = math.max(1, math.floor(amount * DAMAGE_SCALE + 0.5))
+    player.hp = math.max(0, player.hp - amount)
+    if player.hp <= 0 then
+        lose_life()
+        return
+    end
 
     local center_x = player.x + player.w * 0.5
     local away = sign(center_x - source_x)
@@ -484,6 +785,7 @@ local function damage_player(amount: number, source_x: number)
     player.grounded = false
     player.facing_left = away < 0
     player.jump_animation_active = false
+    player.pad_launch = false
     player.attack_state = nil
     player.attack_hit_registered = false
     player.hitstun = HIT_LOCK_TIME
@@ -493,35 +795,36 @@ local function damage_player(amount: number, source_x: number)
     player.knockback_air_pose = true
     player.stun_slide = 0
     player.landing_idle = 0
-    player.hp = math.max(0, player.hp - amount)
 
+    add_popup(center_x, player.y - 8, "-" .. tostring(amount), 0xff9aa8ff, 17)
+    run.zoom_kick = math.min(0.14, run.zoom_kick + 0.05)
     restart_animation("hit")
     burst_hit()
-
-    if player.hp <= 0 then
-        -- Arena checkpoint. Boss health and phase are intentionally retained.
-        player.hp = player.max_hp
-        player.x = ARENA_LEFT + 145
-        player.y = ARENA_FLOOR - player.h
-        player.vx, player.vy = 0, 0
-        player.grounded = true
-        player.invincible = true
-        player.invincible_timer = 0
-        player.knockback_air_pose = false
-        player.hitstun = 0
-        player.stun_slide = 0
-        player.landing_idle = 0
-        player.attack_state = nil
-        restart_animation("idle")
-    end
 end
 
-local function damage_boss(amount: number)
+local function damage_boss(amount: number, crit: boolean, hit_x: number, hit_y: number)
     if not boss.active or boss.defeated then return end
     boss.hp = math.max(0, boss.hp - amount)
     boss.hit_flash = 0.18
-    burst_boss_hit(boss.x + math.random(-250, 250), boss.y + math.random(-210, 240))
+    burst_boss_hit(hit_x, hit_y)
     camera:shake(0.09, 3.2)
+    run.zoom_kick = math.min(0.14, run.zoom_kick + 0.015)
+
+    if crit then
+        add_shockwave(hit_x, hit_y, 0xffe27aff, 0.38, 130)
+        particles:burst(hit_x, hit_y, 30, {
+            angle = -90, spread = 360, min_speed = 120, max_speed = 360,
+            life = 0.5, size = 8, size_end = 0,
+            color = 0xffe27aff, color_end = 0xffa03000,
+            gravity = 160, drag = 1.2, shape = "circle",
+        })
+        camera:shake(0.16, 5.0)
+        run.zoom_kick = math.min(0.14, run.zoom_kick + 0.04)
+        add_popup(hit_x, hit_y - 30, "CRIT " .. tostring(amount), 0xffe27aff, 24)
+    else
+        add_popup(hit_x, hit_y - 30, tostring(amount), 0xffffffff, 17)
+    end
+
     if boss.hp <= 0 then calm_boss() end
 end
 
@@ -547,7 +850,10 @@ local function try_slash_hit()
     if overlaps(hx, hy, hw, hh, boss_left, boss_top, boss_w, boss_h) then
         player.attack_hit_registered = true
         local damage = if player.attack_state == "slash_air" then 48 else if player.attack_state == "slash2" then 46 else 38
-        damage_boss(damage)
+        -- Pad-launched slashes land on the exposed core: bonus damage.
+        local crit = player.pad_launch and not player.grounded
+        if crit then damage = math.floor(damage * CRIT_MULTIPLIER) end
+        damage_boss(damage, crit, hx + hw * 0.5, center_y - 40)
     end
 end
 
@@ -578,7 +884,7 @@ local function spawn_boss_pattern(pattern: number)
             local x = clamp(target_x + offset + math.random(-24, 24), ARENA_LEFT + 80, MAP_W - 80)
             table.insert(boss.projectiles, {
                 x = x, y = -125 - (i - 1) * 95, vx = math.random(-14, 14), vy = if phase_two then 510 else 430,
-                life = 6.5, radius = 22, kind = "nuke", stage = "fall", damage = if phase_two then 30 else 25,
+                life = 6.5, radius = 22, kind = "nuke", stage = "fall", damage = if phase_two then 20 else 16,
                 blast_radius = if phase_two then 166 else 142, blast_timer = 0, hit = false,
             })
         end
@@ -590,7 +896,7 @@ local function spawn_boss_pattern(pattern: number)
                 height = if phase_two then 208 else 184,
                 state = "warning", timer = 0.92 + (i - 1) * 0.13,
                 active_time = if phase_two then 0.56 else 0.48,
-                damage = if phase_two then 17 else 14, hit = false,
+                damage = if phase_two then 11 else 9, hit = false,
             })
         end
     elseif pattern == 3 then
@@ -601,7 +907,7 @@ local function spawn_boss_pattern(pattern: number)
             y = ARENA_FLOOR - 230,
             vx = if from_right then -760 else 760,
             state = "warning", timer = if phase_two then 0.74 else 0.94,
-            active_time = 4.0, damage = if phase_two then 23 else 19,
+            active_time = 4.0, damage = if phase_two then 15 else 13,
             hit = false,
         }
     elseif pattern == 4 then
@@ -616,7 +922,7 @@ local function spawn_boss_pattern(pattern: number)
             for i = 1, count do
                 local spread = (i - (count + 1) * 0.5) * (if phase_two then 0.105 else 0.13)
                 local angle = base + spread
-                spawn_boss_orb(sx, sy, math.cos(angle) * speed, math.sin(angle) * speed, 15, "eye", if phase_two then 10 else 9)
+                spawn_boss_orb(sx, sy, math.cos(angle) * speed, math.sin(angle) * speed, 15, "eye", if phase_two then 6 else 5)
             end
         end
     else
@@ -627,7 +933,7 @@ local function spawn_boss_pattern(pattern: number)
         for i = 0, count - 1 do
             local angle = (math.pi * 2 * i) / count + gap_angle
             if i % 5 ~= 0 then
-                spawn_boss_orb(boss.x, boss.y + 10, math.cos(angle) * speed, math.sin(angle) * speed, 12, "petal", if phase_two then 9 else 8)
+                spawn_boss_orb(boss.x, boss.y + 10, math.cos(angle) * speed, math.sin(angle) * speed, 12, "petal", if phase_two then 5 else 4)
             end
         end
     end
@@ -661,7 +967,9 @@ local function update_boss(dt: number)
         boss.projectiles = {}
         boss.hazards = {}
         boss.sweep = nil
-        boss.attack_timer = 1.25
+        boss.attack_timer = 1.5
+        spawn_heal_drop()
+        run.zoom_kick = 0.1
         camera:shake(0.9, 16)
         add_shockwave(boss.x, boss.y - 90, 0xffff67cc, 1.0, 430)
         particles:burst(boss.x, boss.y - 90, 100, {
@@ -678,7 +986,7 @@ local function update_boss(dt: number)
         boss.windup = math.max(0, boss.windup - dt)
         if boss.windup <= 0 then
             spawn_boss_pattern(boss.warning_pattern)
-            boss.attack_timer = if boss.phase == 1 then 1.65 else 1.18
+            boss.attack_timer = if boss.phase == 1 then 1.9 else 1.4
         end
     else
         boss.attack_timer -= dt
@@ -789,7 +1097,7 @@ end
 -- ============================================================
 
 local function start_slash()
-    if player.invincible or player.knockback_air_pose or player.stun_slide > 0 or player.hitstun > 0 then return end
+    if player.knockback_air_pose or player.stun_slide > 0 or player.hitstun > 0 then return end
     if player.slash_cooldown > 0 or player.attack_state ~= nil then return end
 
     player.landing_idle = 0
@@ -811,6 +1119,80 @@ local function start_slash()
     end
 
     burst_slash()
+end
+
+-- ============================================================
+-- RESTART
+-- ============================================================
+
+local function reset_game()
+    player.x = 250
+    player.y = START_GROUND_Y - PLAYER_H
+    player.vx, player.vy = 0, 0
+    player.grounded = true
+    player.facing_left = false
+    player.jump_hold_time = 0
+    player.jump_animation_active = false
+    player.coyote_timer = COYOTE_TIME
+    player.jump_buffer_timer = 0
+    player.hitstun = 0
+    player.invincible = false
+    player.invincible_timer = 0
+    player.invincible_clock = 0
+    player.knockback_air_pose = false
+    player.stun_slide = 0
+    player.landing_idle = 0
+    player.attack_state = nil
+    player.attack_hit_registered = false
+    player.attack_combo_next = 1
+    player.slash_cooldown = 0
+    player.hp = PLAYER_MAX_HP
+    player.max_hp = PLAYER_MAX_HP
+    player.dead = false
+    player.pad_launch = false
+
+    boss.x = ARENA_CENTER
+    boss.y = boss.base_y
+    boss.active = false
+    boss.defeated = false
+    boss.started_once = false
+    boss.hp = boss.max_hp
+    boss.phase = 1
+    boss.time = 0
+    boss.pattern_index = 0
+    boss.attack_timer = 1.9
+    boss.windup = 0
+    boss.warning_pattern = 1
+    boss.warn_xs = {}
+    boss.hit_flash = 0
+    boss.defeat_timer = 0
+    boss.phase_transition_timer = 0
+    boss.projectiles = {}
+    boss.hazards = {}
+    boss.sweep = nil
+
+    run.state = "playing"
+    run.state_time = 0
+    run.lives = MAX_LIVES
+    run.zoom_kick = 0
+    run.banner = nil
+    run.pickups = {}
+    run.popups = {}
+    run.pickup_timer = 10
+    run.clear_hazards = false
+    run.tap = false
+
+    for _, pad in pads do
+        pad.cooldown = 0
+        pad.squish = 0
+    end
+    table.clear(shockwaves)
+
+    boss_camera_focus = false
+    boss_focus_x = ARENA_CENTER
+    restart_animation("idle")
+    update_camera_target()
+    camera:set(camera_target.x, camera_target.y, 1)
 end
 
 -- ============================================================
@@ -877,6 +1259,7 @@ end
 
 function game.pointer(phase: string, id: number, x: number, y: number)
     if phase == "down" then
+        run.tap = true
         if jump_pointer_id == nil and inside_circle(x, y, JUMP_X, JUMP_Y, JUMP_RADIUS + 12) then
             jump_pointer_id = id
             jump_pressed_this_frame = true
@@ -919,6 +1302,26 @@ function game.update(dt: number)
     slash_pressed_this_frame = false
     jump_held_now = jump_held
     slash_held_now = slash_pointer_id ~= nil or keys:down("slash")
+
+    run.clock += dt
+
+    -- Game over / victory: gameplay is frozen, effects keep playing, and any
+    -- jump, slash, R or tap starts a fresh run after a short delay.
+    if run.state ~= "playing" then
+        run.state_time += dt
+        update_popups(dt)
+        update_vfx(dt)
+        update_camera_target()
+        local end_zoom = if run.state == "gameover" then 1.0 else BOSS_ZOOM
+        camera.zoom += (end_zoom - camera.zoom) * math.min(1, dt * 3.0)
+        camera:update(dt)
+        local restart_pressed = jump_pressed or slash_pressed or keys:pressed("restart") or run.tap
+        run.tap = false
+        jump_was_held = jump_held
+        if run.state_time > RESTART_DELAY and restart_pressed then reset_game() end
+        return
+    end
+    run.tap = false
 
     local was_grounded = player.grounded
     local axis = keys:axis("left", "right")
@@ -977,7 +1380,7 @@ function game.update(dt: number)
         camera:shake(0.10, 2.0)
     end
 
-    if jump_was_held and not jump_held and player.vy < 0 and player.jump_animation_active then
+    if jump_was_held and not jump_held and player.vy < 0 and player.jump_animation_active and not player.pad_launch then
         player.vy = math.max(player.vy, -SHORT_JUMP_CUT)
     end
 
@@ -1036,10 +1439,12 @@ function game.update(dt: number)
     if landed then
         burst_landing()
         player.jump_animation_active = false
+        player.pad_launch = false
         if player.knockback_air_pose then
             -- Landing from a hit ends invulnerability and becomes a short skid.
-            player.invincible = false
-            player.invincible_timer = 0
+            player.invincible = true
+            player.invincible_timer = INVINCIBILITY_FAILSAFE - POST_HIT_GRACE
+            player.invincible_clock = 0
             player.knockback_air_pose = false
             player.hitstun = STUN_SLIDE_TIME
             player.stun_slide = STUN_SLIDE_TIME
@@ -1056,7 +1461,10 @@ function game.update(dt: number)
 
     if player.grounded then
         player.jump_hold_time = 0
+        player.pad_launch = false
     end
+
+    update_pads(dt)
 
     if player.grounded and math.abs(player.vx) > 40 and player.stun_slide <= 0 then
         run_dust_timer += dt
@@ -1103,10 +1511,29 @@ function game.update(dt: number)
     try_slash_hit()
 
     update_boss(dt)
+
+    if run.clear_hazards then
+        run.clear_hazards = false
+        boss.projectiles = {}
+        boss.hazards = {}
+        boss.sweep = nil
+        if boss.windup > 0 then boss.windup = 0 end
+        boss.attack_timer = math.max(boss.attack_timer, 2.0)
+    end
+
+    update_pickups(dt)
+    update_popups(dt)
+
+    if boss.defeated and boss.defeat_timer <= 0 and run.state == "playing" then
+        run.state = "victory"
+        run.state_time = 0
+    end
+
     update_vfx(dt)
     update_camera_target()
-    local target_zoom = if boss_camera_focus then 0.40 else 1
-    camera.zoom += (target_zoom - camera.zoom) * math.min(1, dt * 3.2)
+    run.zoom_kick *= math.max(0, 1 - dt * 5)
+    local target_zoom = if boss_camera_focus then BOSS_ZOOM + run.zoom_kick else 1
+    camera.zoom += (target_zoom - camera.zoom) * math.min(1, dt * 4.5)
     camera:update(dt)
     jump_was_held = jump_held
 end
@@ -1344,10 +1771,69 @@ local function draw_boss_projectiles()
 end
 
 -- ============================================================
+-- PADS, PICKUPS, POPUPS (world space)
+-- ============================================================
+
+local function draw_pads()
+    for _, pad in pads do
+        local cx = pad.x + pad.w * 0.5
+        local press = pad.squish * 6
+        local pulse = 0.5 + 0.5 * math.sin(run.clock * 4)
+        gfx.circle(cx, pad.y + 4, 46 + pulse * 6, 0x6df0ff16)
+        gfx.rrect(pad.x - 3, pad.y + 6, pad.w + 6, 11, 4, 0x24364fff)
+        gfx.rrect(pad.x + 3, pad.y + 2 + press, pad.w - 6, 8, 4, 0x6df0ffff)
+        gfx.rrect(pad.x + 8, pad.y + 3 + press, pad.w - 16, 2, 1, 0xe8ffffcc)
+        -- Rising chevrons advertise the launch.
+        for k = 0, 2 do
+            local t = (run.clock * 1.6 + k / 3) % 1
+            local y = pad.y - 8 - t * 54
+            local col = with_alpha(0x9ff8ffff, 210 * (1 - t))
+            gfx.line(cx - 13, y + 9, cx, y, 3, col)
+            gfx.line(cx, y, cx + 13, y + 9, 3, col)
+        end
+    end
+end
+
+local function draw_pickups()
+    for _, item in run.pickups do
+        local blinking = item.state == "ground" and item.life < 3 and math.floor(item.life * 8) % 2 == 0
+        if not blinking then
+            local bob = if item.state == "ground" then math.sin(item.t * 3) * 3 else 0
+            local y = item.y + bob
+            if item.state == "ground" then
+                gfx.rect(item.x - 2, y - 280, 4, 262, 0x7dffc216)
+            else
+                -- balloon + string while it drifts down
+                gfx.line(item.x, y - 22, item.x, y - 4, 1.5, 0xd8fff0aa)
+                gfx.circle(item.x, y - 48, 25, 0x8ff5d0cc)
+                gfx.ring(item.x, y - 48, 25, 2, 0xe8fff4ff)
+            end
+            gfx.circle(item.x, y, HEAL_RADIUS + 18, 0x6dffc030)
+            gfx.circle(item.x, y, HEAL_RADIUS, 0x2fcf94ff)
+            gfx.ring(item.x, y, HEAL_RADIUS, 2.5, 0xffffffff)
+            gfx.rect(item.x - 8, y - 3, 16, 6, 0xffffffff)
+            gfx.rect(item.x - 3, y - 8, 6, 16, 0xffffffff)
+            if item.state == "ground" then
+                text_center("HEALING BRUSH", item.x, y - 42, 13, 0xc8ffe6ff)
+            end
+        end
+    end
+end
+
+local function draw_popups()
+    for _, popup in run.popups do
+        local alpha = 255 * clamp(popup.life / 0.3, 0, 1)
+        local size = math.floor(popup.size / camera.zoom + 0.5)
+        text_center(popup.text, popup.x, popup.y, size, with_alpha(popup.color, alpha))
+    end
+end
+
+-- ============================================================
 -- PLAYER DRAWING
 -- ============================================================
 
 local function draw_player()
+    if player.dead then return end
     local sheet_to_draw = active_sheet
     local alpha = 255
     if player.invincible then
@@ -1481,14 +1967,37 @@ local function draw_slash_button()
     gfx.text("X / J", SLASH_X - 15, SLASH_Y + 10, 8, 0xffe1f1ff)
 end
 
+local HEART_ROWS = {
+    "0110110",
+    "1111111",
+    "1111111",
+    "0111110",
+    "0011100",
+    "0001000",
+}
+
+local function draw_heart(x: number, y: number, cell: number, color: number)
+    for row = 1, #HEART_ROWS do
+        local line = HEART_ROWS[row]
+        for col = 1, 7 do
+            if string.sub(line, col, col) == "1" then
+                gfx.rect(x + (col - 1) * cell, y + (row - 1) * cell, cell, cell, color)
+            end
+        end
+    end
+end
+
 local function draw_player_hp()
-    gfx.rrect(16, 14, 246, 70, 10, 0x0b1224ed)
+    gfx.rrect(16, 14, 246, 74, 10, 0x0b1224ed)
     gfx.text("PLAYER // VITALS", 30, 23, 10, 0xaec5e5ff)
     gfx.text(tostring(math.floor(player.hp)) .. " / " .. tostring(player.max_hp), 177, 22, 12, 0xffeaf7ff)
     gfx.rrect(30, 45, 218, 16, 5, 0x39253fff)
     local fraction = clamp(player.hp / player.max_hp, 0, 1)
     if fraction > 0 then gfx.rrect(32, 47, 214 * fraction, 12, 4, if fraction > 0.35 then 0x67d5aaff else 0xff705fff) end
-    gfx.text("14 x 14 PLAYER HURTBOX", 30, 65, 8, 0x9fb5d5ff)
+    gfx.text("LIVES", 30, 68, 10, 0x9fb5d5ff)
+    for i = 1, MAX_LIVES do
+        draw_heart(74 + (i - 1) * 24, 65, 2.4, if i <= run.lives then 0xff5f8fff else 0x3a2c44ff)
+    end
 end
 
 local function draw_boss_hud()
@@ -1502,6 +2011,68 @@ local function draw_boss_hud()
     if boss.defeated then gfx.text("THE IMAGE HAS BEEN ERASED", 375, 78, 13, 0xffc6f5ff) end
 end
 
+-- Off-screen warning: with the closer camera the claw sweep can start beyond
+-- the edge of the screen, so point at it while it is still coming.
+local function draw_sweep_indicator()
+    local sweep = boss.sweep
+    if sweep == nil then return end
+    local sx = (sweep.x - camera.x) * camera.zoom + W * 0.5
+    local coming = (sx > W and sweep.vx < 0) or (sx < 0 and sweep.vx > 0)
+    if not coming then return end
+
+    local sy = clamp((ARENA_FLOOR - 150 - camera.y) * camera.zoom + H * 0.5, 190, H - 130)
+    local dir = if sweep.vx < 0 then -1 else 1
+    local ex = if sx > W then W - 34 else 34
+    local pulse = 0.55 + 0.45 * math.sin(run.clock * 14)
+    local col = with_alpha(0xff7a3dff, 255 * pulse)
+    gfx.rrect(ex - 28, sy - 40, 56, 80, 10, with_alpha(0x0b1022ff, 200))
+    gfx.line(ex - dir * 9, sy - 18, ex + dir * 9, sy, 4, col)
+    gfx.line(ex + dir * 9, sy, ex - dir * 9, sy + 18, 4, col)
+    text_center("CLAW", ex, sy + 24, 10, col)
+end
+
+local function draw_banner()
+    local banner = run.banner
+    if banner == nil then return end
+    local age = banner.max - banner.timer
+    local alpha = 255
+    if age < 0.25 then
+        alpha = 255 * age / 0.25
+    elseif banner.timer < 0.5 then
+        alpha = 255 * banner.timer / 0.5
+    end
+    gfx.rrect(230, 98, 500, 76, 12, with_alpha(0x0b1022ff, alpha * 0.86))
+    text_center(banner.title, 480, 106, 26, with_alpha(banner.color, alpha))
+    text_center(banner.sub, 480, 142, 12, with_alpha(0xd6e4ffff, alpha))
+end
+
+local function draw_end_overlay()
+    if run.state == "playing" then return end
+    local over = run.state == "gameover"
+    local fade = clamp(run.state_time / 0.8, 0, 1)
+
+    gfx.rect(0, 0, W, H, with_alpha(if over then 0x16050cff else 0x05141aff, 200 * fade))
+    text_center(if over then "GAME OVER" else "IMAGE DELETED", 480, 170, 56,
+        with_alpha(if over then 0xff6f8fff else 0x9ff5d0ff, 255 * fade))
+
+    local sub: string
+    if over then
+        local pct = math.ceil(clamp(boss.hp / boss.max_hp, 0, 1) * 100)
+        sub = "Photoshop Flowery still has " .. tostring(pct) .. "% of its health left"
+    else
+        sub = "Flowery erased with " .. tostring(run.lives) .. (if run.lives == 1 then " life" else " lives") .. " to spare"
+    end
+    text_center(sub, 480, 250, 15, with_alpha(0xe6eeffff, 255 * fade))
+
+    for i = 1, MAX_LIVES do
+        draw_heart(480 - 36 + (i - 1) * 26 - 3, 285, 3, with_alpha(if i <= run.lives then 0xff5f8fff else 0x4a3a55ff, 255 * fade))
+    end
+
+    if run.state_time > RESTART_DELAY and math.floor(run.clock * 2.2) % 2 == 0 then
+        text_center(if over then "PRESS R, SPACE OR TAP TO TRY AGAIN" else "PRESS R, SPACE OR TAP TO PLAY AGAIN", 480, 345, 16, 0xffffffff)
+    end
+end
+
 local function draw_hud()
     draw_player_hp()
     draw_minimap()
@@ -1510,6 +2081,8 @@ local function draw_hud()
     draw_slash_button()
     draw_jump_button()
     gfx.text("A / D MOVE     SPACE JUMP     X / J SLASH", 278, 82, 10, 0xb4c7e0cc)
+    draw_sweep_indicator()
+    draw_banner()
 end
 
 -- ============================================================
@@ -1521,14 +2094,18 @@ function game.draw()
     camera:apply()
     draw_background_world()
     draw_platforms()
+    draw_pads()
     draw_boss()
+    draw_pickups()
     draw_boss_projectiles()
     draw_shockwaves()
     draw_landing_effect()
     particles:draw()
     draw_player()
+    draw_popups()
     camera:reset()
     draw_hud()
+    draw_end_overlay()
 end
 
 return game

@@ -20,8 +20,12 @@
     ]
   },
   "player": {
-    "max_hp": 150,
-    "damage_hurtbox": { "width": 14, "height": 14, "anchor": "player center" },
+    "max_hp": 100,
+    "damage_hurtbox": {
+      "width": 14,
+      "height": 14,
+      "anchor": "player center"
+    },
     "idle": "player_idle_right.png",
     "move": "player_move_right.png",
     "rise": "player_rise.png",
@@ -32,13 +36,45 @@
     "slash_ground_1": "player_slash_ground1.png",
     "slash_ground_2": "player_slash_ground2.png",
     "slash_air": "player_slash_air.png",
-    "landing_effect": "player_land.png"
+    "landing_effect": "player_land.png",
+    "lives": 3
   },
   "arena": {
     "width": 2500,
     "height": 1050,
     "floor_y": 860,
-    "highest_platform_y": 790
+    "highest_platform_y": 790,
+    "jump_pads": [
+      {
+        "x": 640,
+        "width": 76
+      },
+      {
+        "x": 1350,
+        "width": 76
+      },
+      {
+        "x": 2140,
+        "width": 76
+      }
+    ]
   },
-  "original_numbered_sprites_preserved": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+  "original_numbered_sprites_preserved": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16
+  ]
 }
