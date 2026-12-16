@@ -1,0 +1,12 @@
+{
+  "source_sprites_preserved": ["1.png", "2.png", "3.png", "4.png", "5.png", "6.png", "7.png", "8.png", "9.png", "10.png", "11.png", "12.png", "13.png", "14.png", "15.png", "16.png"],
+  "compiled_sheets": {
+    "player_hit.png": {"frames": ["1.png"], "frame_size": [40, 50]},
+    "player_stun_slide.png": {"frames": ["2.png"], "frame_size": [40, 50]},
+    "player_landing_idle.png": {"frames": ["3.png", "4.png"], "frame_size": [54, 33]},
+    "player_slash_ground1.png": {"frames": ["5.png", "6.png", "7.png"], "frame_size": [99, 90]},
+    "player_slash_ground2.png": {"frames": ["7.png", "8.png", "9.png"], "frame_size": [99, 90]},
+    "player_slash_air.png": {"frames": ["10.png", "11.png", "12.png", "13.png", "14.png", "15.png", "16.png"], "frame_size": [99, 90]},
+    "boss_bloom.png": {"frames": ["generated bloom 1", "generated bloom 2", "generated bloom 3"], "frame_size": [128, 128]}
+  }
+}
