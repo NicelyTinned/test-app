@@ -1,12 +1,27 @@
 {
   "boss": {
-    "file": "photoshop_flowery.png",
-    "frame_width": 512,
-    "frame_height": 512,
-    "frames": 3,
-    "source": "one generated transparent character image, stitched into a subtle idle loop with Pillow"
+    "name": "Photoshop Flowery",
+    "core": {
+      "file": "flowery_core.png",
+      "frame_width": 672,
+      "frame_height": 672,
+      "frames": 3,
+      "source": "cropped from a single generated transparent 2x2 atlas; Pillow-built breathing variation"
+    },
+    "claw": "flowery_claw.png",
+    "falling_bomb": "flowery_nuke.png",
+    "vine_hazard": "flowery_vines.png",
+    "attack_patterns": [
+      "falling photo-nukes",
+      "delayed vine eruptions",
+      "traveling claw sweep",
+      "aimed CRT-eye salvos",
+      "gapped radial petal bursts"
+    ]
   },
   "player": {
+    "max_hp": 150,
+    "damage_hurtbox": { "width": 14, "height": 14, "anchor": "player center" },
     "idle": "player_idle_right.png",
     "move": "player_move_right.png",
     "rise": "player_rise.png",
@@ -18,6 +33,12 @@
     "slash_ground_2": "player_slash_ground2.png",
     "slash_air": "player_slash_air.png",
     "landing_effect": "player_land.png"
+  },
+  "arena": {
+    "width": 2500,
+    "height": 1050,
+    "floor_y": 860,
+    "highest_platform_y": 790
   },
   "original_numbered_sprites_preserved": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
 }

@@ -1,6 +1,6 @@
-# Photoshop Flowery encounter
+# Photoshop Flowery
 
-A compact platform-combat arena built for tiny-engine.
+A large two-phase platform-combat boss encounter built for tiny-engine.
 
 ## Controls
 - Move: A / D or left / right arrows.
@@ -8,27 +8,44 @@ A compact platform-combat arena built for tiny-engine.
 - Slash: X / J / Z. Ground slashes alternate between two combo sheets; airborne slashes use the aerial sheet.
 - Touch: on-screen move, jump and slash controls.
 
-## Arena layout
-- World size: 1320 × 660 units (70% smaller in each dimension than the previous 4400 × 2200 layout).
-- Main battlefield floor: y = 520.
-- Highest platform: y = 445, 75 units above the floor.
-- No staircase climb; platforms are sparse cover and short ledges across a mostly flat floor.
+## Battlefield
+- World size: **2500 × 1050** units.
+- Main battlefield floor: y = 860.
+- Highest cover platform: y = 790, 70 units above the floor.
+- Broad, mostly flat combat floor with a few low cover blocks and short ledges.
 
-## Jump clearance calculation
-Current movement constants are JUMP_SPEED = 650, GRAVITY = 1700, JUMP_HOLD_TIME = 0.27 seconds and JUMP_HOLD_GRAVITY = 0.43.
+## Jump clearance
+The movement constants are `JUMP_SPEED = 650`, `GRAVITY = 1700`, `JUMP_HOLD_TIME = 0.27`, and `JUMP_HOLD_GRAVITY = 0.43`.
 
-With the jump held for the full hold window, upward travel during reduced gravity is about 148.9 units, followed by about 60.3 units of normal-gravity rise, for a maximum apex of approximately **209.1 units**. Releasing early invokes the short-jump cut (upward speed is reduced to 235), so the highest platform is deliberately only 75 units up; it takes roughly **0.13 seconds of hold** before release to clear that ledge. This leaves a generous margin instead of placing a platform near the theoretical apex.
+Holding jump until the apex gives a theoretical rise of about **209.1 units**. The short-jump cut reduces upward speed to 235 units/second when jump is released early, so the exact short-hop height depends on release timing. The 70-unit cover ledge is reachable with approximately **0.087 seconds** of jump hold (about three 30-FPS frames), while remaining far below the maximum held-jump apex.
 
-## Boss
-**Photoshop Flowery** uses a single generated high-resolution character image assembled into a three-frame, subtle idle animation sheet in `spr/photoshop_flowery.png`. The fight includes a camera-shard fan, a full-width scanline, radial petal bursts, and falling photo-card lanes. At half health it enters a faster corrupted phase.
+Coyote time is 0.12 seconds after walking off a platform. Jump input is buffered for 0.14 seconds before landing.
 
-## Assets
-The supplied player sprites are retained. Ground slash combos use the provided 5–9 frames, and aerial slash uses frames 10–16. The new boss sheet was stitched from one generated transparent character image to keep the image-generation asset count low.
+## Player health and damage
+- Player health: **150 / 150 HP**.
+- Enemy damage collision uses a **14 × 14 unit centered square hurtbox**, not the full 28 × 46 sprite rectangle.
+- Damage triggers the existing knockback, airborne hit pose, translucent invincibility flash, and landing skid.
+- Damage values are tuned by attack: eye shots and petals are light hits, vines and claw sweeps are medium hits, and bomb blasts are heavy hits.
+
+## Photoshop Flowery
+The boss is a giant, mobile biomechanical CRT flower with multiple eyes, coiled metal hoses, green clawed appendages, and hanging roots. It spans roughly two-thirds of the battlefield width and moves continuously across the arena.
+
+Five attack patterns, each with a visible windup:
+1. Falling photo-nukes that mark their landing lanes before detonating.
+2. Delayed vine eruptions that leave time to jump or move out of the marked lanes.
+3. A giant claw sweep across the battlefield.
+4. Aimed CRT-eye projectile salvos.
+5. Gapped radial petal bursts.
+
+At 52% health the boss enters a faster corrupted phase. The player can hit the vulnerable central core with the provided ground and aerial slash animations. Boss health is 2200 HP.
+
+## Art assets
+Four reusable transparent sprites were cropped from one generated 2×2 asset atlas with Pillow:
+- `spr/flowery_core.png`: three-frame breathing idle strip.
+- `spr/flowery_claw.png`: independent claw/tendril used by both arms and sweep attack.
+- `spr/flowery_nuke.png`: falling bomb sprite.
+- `spr/flowery_vines.png`: delayed floor eruption / root sprite.
+
+All supplied player sprites and numbered sprites 1–16 are retained. The obsolete single-flower boss portrait was removed because it is no longer used.
 
 Audio is not included. The supplied tiny-engine build does not expose an audio API.
-
-
-### Jump forgiveness
-
-- **Coyote time:** 0.12 seconds after leaving any platform.
-- **Jump buffering:** 0.14 seconds; a jump press just before landing triggers on touchdown.

@@ -16,7 +16,7 @@ local Particles = require("@engine/particles")
 -- ============================================================
 
 local W, H = 960, 540
-local MAP_W, MAP_H = 1320, 660
+local MAP_W, MAP_H = 2500, 1050
 local SPRITE_SCALE = 2
 
 local IDLE_W, IDLE_H = 34, 36
@@ -58,7 +58,7 @@ local INVINCIBILITY_FAILSAFE = 2.7
 local GROUND_SLASH_FPS = 15
 local AIR_SLASH_FPS = 21
 local SLASH_COOLDOWN = 0.18
-local SLASH_RANGE = 142
+local SLASH_RANGE = 190
 
 -- ============================================================
 -- SCREEN-SPACE CONTROLS
@@ -151,10 +151,10 @@ end
 -- ============================================================
 
 local PLAYER_W, PLAYER_H = 28, 46
-local START_GROUND_Y = 520
+local START_GROUND_Y = 860
 
 local player: any = {
-    x = 220,
+    x = 250,
     y = START_GROUND_Y - PLAYER_H,
     w = PLAYER_W,
     h = PLAYER_H,
@@ -180,28 +180,49 @@ local player: any = {
     attack_combo_next = 1,
     slash_cooldown = 0,
 
-    hp = 6,
-    max_hp = 6,
+    hp = 150,
+    max_hp = 150,
 }
+
+-- Damage uses a compact centre box, not the transparent sprite silhouette.
+-- Movement/platform collision still uses the full body rectangle above.
+local function player_hurtbox(): (number, number, number, number)
+    local width, height = 14, 14
+    return player.x + player.w * 0.5 - width * 0.5,
+        player.y + player.h * 0.5 - height * 0.5, width, height
+end
+
+local function hurtbox_overlaps(x: number, y: number, w: number, h: number): boolean
+    local hx, hy, hw, hh = player_hurtbox()
+    return overlaps(hx, hy, hw, hh, x, y, w, h)
+end
+
+local function hurtbox_in_circle(cx: number, cy: number, radius: number): boolean
+    local hx, hy, hw, hh = player_hurtbox()
+    local qx = clamp(cx, hx, hx + hw)
+    local qy = clamp(cy, hy, hy + hh)
+    local dx, dy = cx - qx, cy - qy
+    return dx * dx + dy * dy <= radius * radius
+end
 
 -- ============================================================
 -- LARGE ROOM / PLATFORM LAYOUT
 -- ============================================================
 
-local ARENA_LEFT = 180
-local ARENA_FLOOR = 520
+local ARENA_LEFT = 90
+local ARENA_FLOOR = 860
 
--- A broad combat floor with scattered cover, not a climb-to-the-boss staircase.
--- Highest top is y=445, only 75 units above the floor. A full held jump reaches
--- about 209 units; after the short-jump cut, this ledge needs only ~0.13s of hold.
+-- A larger open battlefield with low cover. Highest top is 790, only 70 units
+-- above the floor, well below the maximum held-jump apex (~209 units).
 local platforms: { any } = {
-    { x = 0, y = ARENA_FLOOR, w = MAP_W, h = 140, visible = true, map_visible = true, kind = "floor", accent = 0x67d9c4ff },
-    { x = 320, y = 466, w = 112, h = 54, visible = true, map_visible = true, kind = "cover", accent = 0x759ff1ff },
-    { x = 580, y = 445, w = 148, h = 18, visible = true, map_visible = true, kind = "ledge", accent = 0xffca79ff },
-    { x = 825, y = 450, w = 136, h = 70, visible = true, map_visible = true, kind = "cover", accent = 0x9b83e8ff },
-    { x = 1080, y = 470, w = 92, h = 50, visible = true, map_visible = true, kind = "cover", accent = 0x759ff1ff },
-    { x = -80, y = -200, w = 80, h = MAP_H + 500, visible = false, map_visible = false },
-    { x = MAP_W, y = -200, w = 80, h = MAP_H + 500, visible = false, map_visible = false },
+    { x = 0, y = ARENA_FLOOR, w = MAP_W, h = 190, visible = true, map_visible = true, kind = "floor", accent = 0x67d9c4ff },
+    { x = 430, y = 812, w = 130, h = 48, visible = true, map_visible = true, kind = "cover", accent = 0x759ff1ff },
+    { x = 760, y = 790, w = 160, h = 18, visible = true, map_visible = true, kind = "ledge", accent = 0xffca79ff },
+    { x = 1110, y = 815, w = 145, h = 45, visible = true, map_visible = true, kind = "cover", accent = 0x9b83e8ff },
+    { x = 1530, y = 800, w = 170, h = 60, visible = true, map_visible = true, kind = "cover", accent = 0x759ff1ff },
+    { x = 1880, y = 818, w = 130, h = 42, visible = true, map_visible = true, kind = "cover", accent = 0x9b83e8ff },
+    { x = -80, y = -300, w = 80, h = MAP_H + 600, visible = false, map_visible = false },
+    { x = MAP_W, y = -300, w = 80, h = MAP_H + 600, visible = false, map_visible = false },
 }
 
 for _, platform in platforms do
@@ -218,7 +239,10 @@ local active_sheet: any = nil
 local active_anim: any = nil
 local animation_type = "idle"
 local stars = {}
-local boss_sheet: any = nil
+local boss_core_sheet: any = nil
+local boss_claw_sheet: any = nil
+local boss_nuke_sheet: any = nil
+local boss_vines_sheet: any = nil
 local boss_anim: any = nil
 
 local function load_sheet(kind: string, path: string, fw: number, fh: number)
@@ -255,9 +279,9 @@ local boss_focus_x = 0
 
 local function update_camera_target()
     if boss_camera_focus then
-        local half_view = W / (2 * 0.82)
-        camera_target.x = clamp((player.x + player.w * 0.5 + boss_focus_x) * 0.5 + 24, half_view, MAP_W - half_view)
-        camera_target.y = 270
+        local half_view = W / (2 * 0.40)
+        camera_target.x = clamp((player.x + player.w * 0.5) * 0.18 + boss_focus_x * 0.82, half_view, MAP_W - half_view)
+        camera_target.y = 490
     else
         camera_target.x = clamp(player.x + player.w * 0.5, W * 0.5, MAP_W - W * 0.5)
         camera_target.y = clamp(player.y + player.h * 0.5, H * 0.5, MAP_H - H * 0.5)
@@ -380,27 +404,28 @@ end
 -- BOSS ENCOUNTER: PHOTOSHOP FLOWERY
 -- ============================================================
 
-local ARENA_CENTER = 1000
+local ARENA_CENTER = 1430
 local boss: any = {
     x = ARENA_CENTER,
-    y = 245,
-    base_y = 245,
+    y = 445,
+    base_y = 445,
     active = false,
     defeated = false,
     started_once = false,
-    hp = 1000,
-    max_hp = 1000,
+    hp = 2200,
+    max_hp = 2200,
     phase = 1,
     time = 0,
     pattern_index = 0,
-    attack_timer = 1.4,
+    attack_timer = 1.9,
     windup = 0,
     warning_pattern = 1,
     hit_flash = 0,
     defeat_timer = 0,
     phase_transition_timer = 0,
     projectiles = {},
-    beam = nil,
+    hazards = {},
+    sweep = nil,
 }
 
 local function calm_boss()
@@ -409,7 +434,8 @@ local function calm_boss()
     boss.active = false
     boss.defeat_timer = 3.2
     boss.projectiles = {}
-    boss.beam = nil
+    boss.hazards = {}
+    boss.sweep = nil
     camera:shake(0.9, 16)
     add_shockwave(boss.x, boss.y - 65, 0xffd1f0ff, 1.1, 430)
     particles:burst(boss.x, boss.y - 35, 150, {
@@ -437,83 +463,22 @@ local function start_boss()
     })
 end
 
-local function spawn_boss_orb(x: number, y: number, vx: number, vy: number, radius: number?, hue: number?, kind: string?)
+local function spawn_boss_orb(x: number, y: number, vx: number, vy: number, radius: number, kind: string, damage: number)
     table.insert(boss.projectiles, {
-        x = x, y = y, vx = vx, vy = vy,
-        life = 4.6, radius = radius or 11,
-        hue = hue or 1,
-        kind = kind or "petal",
+        x = x, y = y, vx = vx, vy = vy, life = 5.0,
+        radius = radius, kind = kind, damage = damage,
         spin = math.random() * 8 - 4,
     })
 end
 
-local function spawn_boss_pattern(pattern: number)
-    if boss.defeated then return end
-    local sx, sy = boss.x - 4, boss.y - 72
-    local phase_two = boss.phase == 2
-
-    if pattern == 1 then
-        -- Camera-flash fan: the CRT eye locks on, then fires a spread of image shards.
-        local target_x = player.x + player.w * 0.5
-        local target_y = player.y + player.h * 0.45
-        local base = math.atan2(target_y - sy, target_x - sx)
-        local count = if phase_two then 9 else 5
-        local spread = if phase_two then 0.17 else 0.21
-        local speed = if phase_two then 405 else 325
-        for i = 1, count do
-            local angle = base + (i - (count + 1) * 0.5) * spread
-            spawn_boss_orb(sx, sy, math.cos(angle) * speed, math.sin(angle) * speed, if phase_two then 13 else 11, 1, "camera")
-        end
-    elseif pattern == 2 then
-        -- Full-width scanline. The warning is visible long enough to jump over it.
-        boss.beam = {
-            y = ARENA_FLOOR - 30,
-            state = "warning",
-            timer = if phase_two then 0.42 else 0.62,
-            duration = if phase_two then 0.42 else 0.32,
-            hit = false,
-        }
-    elseif pattern == 3 then
-        -- The flower throws a rotating radial crown of petals; phase two adds a second ring.
-        local count = if phase_two then 18 else 12
-        local speed = if phase_two then 345 else 270
-        for i = 0, count - 1 do
-            local a = (math.pi * 2 * i) / count + boss.time * 0.22
-            spawn_boss_orb(sx, sy, math.cos(a) * speed, math.sin(a) * speed, 11, 3, "petal")
-        end
-        if phase_two then
-            for i = 0, 9 do
-                local a = (math.pi * 2 * i) / 10 - boss.time * 0.18
-                spawn_boss_orb(sx, sy, math.cos(a) * 225, math.sin(a) * 225, 8, 2, "petal")
-            end
-        end
-    else
-        -- Falling photo cards arrive in staggered lanes; gaps stay open for movement.
-        local count = if phase_two then 8 else 5
-        local target_x = player.x + player.w * 0.5
-        local lane_gap = if phase_two then 100 else 132
-        for i = 1, count do
-            local offset = (i - (count + 1) * 0.5) * lane_gap
-            local x = clamp(target_x + offset + math.random(-22, 22), ARENA_LEFT + 24, MAP_W - 24)
-            local speed = if phase_two then 505 else 415
-            spawn_boss_orb(x, -32 - math.random(0, 100), math.random(-28, 28), speed, if phase_two then 13 else 11, 2, "shard")
-        end
-    end
-
-    add_shockwave(sx, sy, if phase_two then 0xffff76cd else 0xff80d8ff, 0.30, 92)
-    camera:shake(0.15, if phase_two then 3.3 else 2.6)
-end
-
-local function damage_player(source_x: number)
+local function damage_player(amount: number, source_x: number)
     if player.invincible or player.hp <= 0 then return end
 
     local center_x = player.x + player.w * 0.5
     local away = sign(center_x - source_x)
     if away == 0 then away = if player.facing_left then 1 else -1 end
 
-    -- Cancel all current movement before applying the hit launch.
-    player.vx = 0
-    player.vy = 0
+    -- Cancel current movement, then apply a readable knockback launch.
     player.vx = away * HIT_KNOCKBACK_X
     player.vy = -HIT_KNOCKBACK_Y
     player.grounded = false
@@ -528,18 +493,17 @@ local function damage_player(source_x: number)
     player.knockback_air_pose = true
     player.stun_slide = 0
     player.landing_idle = 0
-    player.hp = math.max(0, player.hp - 1)
+    player.hp = math.max(0, player.hp - amount)
 
     restart_animation("hit")
     burst_hit()
 
     if player.hp <= 0 then
-        -- Arena checkpoint. The boss keeps its current health and phase.
+        -- Arena checkpoint. Boss health and phase are intentionally retained.
         player.hp = player.max_hp
-        player.x = ARENA_LEFT + 155
+        player.x = ARENA_LEFT + 145
         player.y = ARENA_FLOOR - player.h
-        player.vx = 0
-        player.vy = 0
+        player.vx, player.vy = 0, 0
         player.grounded = true
         player.invincible = true
         player.invincible_timer = 0
@@ -556,30 +520,29 @@ local function damage_boss(amount: number)
     if not boss.active or boss.defeated then return end
     boss.hp = math.max(0, boss.hp - amount)
     boss.hit_flash = 0.18
-    burst_boss_hit(boss.x + math.random(-115, 115), boss.y + math.random(-90, 105))
-    camera:shake(0.09, 2.8)
+    burst_boss_hit(boss.x + math.random(-250, 250), boss.y + math.random(-210, 240))
+    camera:shake(0.09, 3.2)
     if boss.hp <= 0 then calm_boss() end
 end
 
 local function try_slash_hit()
     if player.attack_state == nil or player.attack_hit_registered or not boss.active then return end
-    if active_anim == nil then return end
-    -- Only the active swing frames can connect, not the anticipation pose.
-    if active_anim.frame == 0 then return end
+    if active_anim == nil or active_anim.frame == 0 then return end
 
     local center_x = player.x + player.w * 0.5
     local center_y = player.y + player.h * 0.48
-    local reach = if player.attack_state == "slash_air" then SLASH_RANGE + 24 else SLASH_RANGE
-    local hx = if player.facing_left then center_x - reach - 8 else center_x + 8
-    local hy = center_y - 76
+    local reach = if player.attack_state == "slash_air" then SLASH_RANGE + 35 else SLASH_RANGE
+    local hx = if player.facing_left then center_x - reach - 12 else center_x + 12
+    local hy = center_y - 170
     local hw = reach
-    local hh = 150
+    local hh = 245
 
-    -- Broad lower-petal hitbox matches the large visible boss art.
-    local boss_left = boss.x - 210
-    local boss_top = boss.y + 45
-    local boss_w = 420
-    local boss_h = 265
+    -- The vulnerable region is the central CRT/flesh core; the giant visual
+    -- claws are not free bonus hitboxes.
+    local boss_left = boss.x - 355
+    local boss_top = boss.y - 315
+    local boss_w = 710
+    local boss_h = 600
 
     if overlaps(hx, hy, hw, hh, boss_left, boss_top, boss_w, boss_h) then
         player.attack_hit_registered = true
@@ -588,15 +551,100 @@ local function try_slash_hit()
     end
 end
 
+local function warn_boss_pattern(pattern: number)
+    boss.warning_pattern = pattern
+    boss.windup = if boss.phase == 1 then 1.12 else 0.86
+    boss.warn_xs = {}
+    local target = clamp(player.x + player.w * 0.5, ARENA_LEFT + 100, MAP_W - 100)
+    if pattern == 1 then
+        local offsets = if boss.phase == 1 then { -170, 160 } else { -330, -110, 110, 330 }
+        for _, offset in offsets do table.insert(boss.warn_xs, clamp(target + offset, ARENA_LEFT + 90, MAP_W - 90)) end
+    elseif pattern == 2 then
+        local offsets = if boss.phase == 1 then { -205, 0, 205 } else { -420, -210, 0, 210, 420 }
+        for _, offset in offsets do table.insert(boss.warn_xs, clamp(target + offset, ARENA_LEFT + 70, MAP_W - 70)) end
+    end
+    add_shockwave(boss.x, boss.y - 90, if boss.phase == 1 then 0xffa9edff else 0xffff79ce, 0.24, 110)
+end
+
+local function spawn_boss_pattern(pattern: number)
+    if boss.defeated then return end
+    local target_x = clamp(player.x + player.w * 0.5, ARENA_LEFT + 80, MAP_W - 80)
+    local phase_two = boss.phase == 2
+
+    if pattern == 1 then
+        -- Falling photo-nukes: floor markers appear before bombs land and detonate.
+        local lanes = if phase_two then { -330, -110, 110, 330 } else { -175, 175 }
+        for i, offset in lanes do
+            local x = clamp(target_x + offset + math.random(-24, 24), ARENA_LEFT + 80, MAP_W - 80)
+            table.insert(boss.projectiles, {
+                x = x, y = -125 - (i - 1) * 95, vx = math.random(-14, 14), vy = if phase_two then 510 else 430,
+                life = 6.5, radius = 22, kind = "nuke", stage = "fall", damage = if phase_two then 30 else 25,
+                blast_radius = if phase_two then 166 else 142, blast_timer = 0, hit = false,
+            })
+        end
+    elseif pattern == 2 then
+        -- Delayed vine spam. The tell stays visible while roots are still harmless.
+        for i, x in boss.warn_xs do
+            table.insert(boss.hazards, {
+                kind = "vine", x = x, width = if phase_two then 122 else 110,
+                height = if phase_two then 208 else 184,
+                state = "warning", timer = 0.92 + (i - 1) * 0.13,
+                active_time = if phase_two then 0.56 else 0.48,
+                damage = if phase_two then 17 else 14, hit = false,
+            })
+        end
+    elseif pattern == 3 then
+        -- A huge claw sweeps across the floor after a long horizontal tell.
+        local from_right = player.x < MAP_W * 0.58
+        boss.sweep = {
+            x = if from_right then MAP_W + 260 else ARENA_LEFT - 260,
+            y = ARENA_FLOOR - 230,
+            vx = if from_right then -760 else 760,
+            state = "warning", timer = if phase_two then 0.74 else 0.94,
+            active_time = 4.0, damage = if phase_two then 23 else 19,
+            hit = false,
+        }
+    elseif pattern == 4 then
+        -- CRT eye salvo: angled shots converge toward the player's last position.
+        local tx, ty = target_x, player.y + player.h * 0.46
+        local count = if phase_two then 7 else 5
+        local speed = if phase_two then 490 else 420
+        for eye = -1, 1, 2 do
+            local sx = boss.x + eye * 135
+            local sy = boss.y - 105
+            local base = math.atan2(ty - sy, tx - sx)
+            for i = 1, count do
+                local spread = (i - (count + 1) * 0.5) * (if phase_two then 0.105 else 0.13)
+                local angle = base + spread
+                spawn_boss_orb(sx, sy, math.cos(angle) * speed, math.sin(angle) * speed, 15, "eye", if phase_two then 10 else 9)
+            end
+        end
+    else
+        -- Gapped radial petal bloom: a rotating fan with lanes to run through.
+        local count = if phase_two then 20 else 14
+        local speed = if phase_two then 345 else 285
+        local gap_angle = boss.time * 0.23
+        for i = 0, count - 1 do
+            local angle = (math.pi * 2 * i) / count + gap_angle
+            if i % 5 ~= 0 then
+                spawn_boss_orb(boss.x, boss.y + 10, math.cos(angle) * speed, math.sin(angle) * speed, 12, "petal", if phase_two then 9 else 8)
+            end
+        end
+    end
+
+    camera:shake(0.16, if phase_two then 4.2 else 3.0)
+end
+
 local function update_boss(dt: number)
-    if not boss.started_once and player.x + player.w > ARENA_LEFT + 180 then
+    if not boss.started_once and player.x + player.w > ARENA_LEFT + 355 then
         start_boss()
     end
 
     boss.time += dt
     if boss_anim ~= nil then boss_anim:update(dt) end
-    boss.x = ARENA_CENTER + math.sin(boss.time * 0.76) * 22
-    boss.y = boss.base_y + math.sin(boss.time * 1.55) * 11
+    -- Flowery is not stationary: it drifts across the arena and changes height.
+    boss.x = ARENA_CENTER + math.sin(boss.time * 0.52) * 130 + math.sin(boss.time * 1.11) * 28
+    boss.y = boss.base_y + math.sin(boss.time * 1.38) * 27 + math.sin(boss.time * 0.63) * 18
     boss_focus_x = boss.x
     if boss.hit_flash > 0 then boss.hit_flash = math.max(0, boss.hit_flash - dt) end
 
@@ -606,19 +654,20 @@ local function update_boss(dt: number)
     end
     if not boss.active then return end
 
-    if boss.hp <= boss.max_hp * 0.5 and boss.phase == 1 then
+    if boss.hp <= boss.max_hp * 0.52 and boss.phase == 1 then
         boss.phase = 2
-        boss.phase_transition_timer = 1.25
+        boss.phase_transition_timer = 1.65
         boss.windup = 0
-        boss.beam = nil
         boss.projectiles = {}
-        boss.attack_timer = 1.15
-        camera:shake(0.7, 12)
-        add_shockwave(boss.x, boss.y - 70, 0xffff67cc, 0.8, 330)
-        particles:burst(boss.x, boss.y - 70, 70, {
-            angle = -90, spread = 360, min_speed = 100, max_speed = 330,
-            life = 0.85, life_variance = 0.25, size = 10, size_end = 0,
-            color = 0xffff62d0, color_end = 0xff947cff,
+        boss.hazards = {}
+        boss.sweep = nil
+        boss.attack_timer = 1.25
+        camera:shake(0.9, 16)
+        add_shockwave(boss.x, boss.y - 90, 0xffff67cc, 1.0, 430)
+        particles:burst(boss.x, boss.y - 90, 100, {
+            angle = -90, spread = 360, min_speed = 120, max_speed = 400,
+            life = 1.0, life_variance = 0.32, size = 12, size_end = 0,
+            color = 0xffff62d0, color_end = 0xff8d79ff,
             gravity = 100, drag = 0.9, shape = "circle",
         })
     end
@@ -629,56 +678,109 @@ local function update_boss(dt: number)
         boss.windup = math.max(0, boss.windup - dt)
         if boss.windup <= 0 then
             spawn_boss_pattern(boss.warning_pattern)
-            boss.attack_timer = if boss.phase == 1 then 1.42 else 0.92
+            boss.attack_timer = if boss.phase == 1 then 1.65 else 1.18
         end
     else
         boss.attack_timer -= dt
         if boss.attack_timer <= 0 then
-            boss.pattern_index = boss.pattern_index % 4 + 1
-            boss.warning_pattern = boss.pattern_index
-            boss.windup = if boss.phase == 1 then 0.66 else 0.46
+            boss.pattern_index = boss.pattern_index % 5 + 1
+            warn_boss_pattern(boss.pattern_index)
         end
     end
 
-    if boss.beam ~= nil then
-        local beam = boss.beam
-        beam.timer -= dt
-        if beam.timer <= 0 then
-            if beam.state == "warning" then
-                beam.state = "active"
-                beam.timer = beam.duration
-                beam.hit = false
-                camera:shake(0.12, 3.1)
-            else
-                boss.beam = nil
-            end
-        elseif beam.state == "active" and not beam.hit then
-            if player.y < beam.y + 14 and player.y + player.h > beam.y - 14
-                and player.x + player.w > ARENA_LEFT and player.x < MAP_W then
-                beam.hit = true
-                damage_player(boss.x)
-            end
-        end
-    end
-
+    -- Projectiles: bombs fall and then detonate; eye shots and petals use the
+    -- small player hurtbox rather than the full sprite rectangle.
     for i = #boss.projectiles, 1, -1 do
-        local orb = boss.projectiles[i]
-        orb.x += orb.vx * dt
-        orb.y += orb.vy * dt
-        orb.life -= dt
-        orb.spin += dt * (if orb.kind == "shard" then 4.2 else 6.5)
-
-        if orb.life <= 0 or orb.x < ARENA_LEFT - 160 or orb.x > MAP_W + 160 or orb.y < -180 or orb.y > MAP_H + 100 then
-            table.remove(boss.projectiles, i)
-        elseif overlaps(player.x, player.y, player.w, player.h, orb.x - orb.radius, orb.y - orb.radius, orb.radius * 2, orb.radius * 2) then
-            damage_player(orb.x)
-            table.remove(boss.projectiles, i)
+        local shot = boss.projectiles[i]
+        if shot.kind == "nuke" then
+            if shot.stage == "fall" then
+                shot.x += shot.vx * dt
+                shot.y += shot.vy * dt
+                shot.life -= dt
+                if shot.y >= ARENA_FLOOR - 76 then
+                    shot.y = ARENA_FLOOR - 76
+                    shot.stage = "blast"
+                    shot.blast_timer = 0.62
+                    shot.hit = false
+                    add_shockwave(shot.x, ARENA_FLOOR - 8, 0xffffd26b, 0.52, shot.blast_radius)
+                    particles:burst(shot.x, ARENA_FLOOR - 6, 34, {
+                        angle = -90, spread = 150, min_speed = 100, max_speed = 310,
+                        life = 0.55, life_variance = 0.15, size = 10, size_end = 0,
+                        color = 0xfff1a85b, color_end = 0xf15f4200,
+                        gravity = 390, drag = 1.1, shape = "circle",
+                    })
+                    camera:shake(0.22, 5.0)
+                end
+            else
+                shot.blast_timer -= dt
+                if not shot.hit and hurtbox_in_circle(shot.x, ARENA_FLOOR - 24, shot.blast_radius) then
+                    shot.hit = true
+                    damage_player(shot.damage, shot.x)
+                end
+                if shot.blast_timer <= 0 then table.remove(boss.projectiles, i) end
+            end
+        else
+            shot.x += shot.vx * dt
+            shot.y += shot.vy * dt
+            shot.life -= dt
+            shot.spin += dt * 5.5
+            if shot.life <= 0 or shot.x < ARENA_LEFT - 220 or shot.x > MAP_W + 220 or shot.y < -300 or shot.y > MAP_H + 160 then
+                table.remove(boss.projectiles, i)
+            elseif hurtbox_overlaps(shot.x - shot.radius, shot.y - shot.radius, shot.radius * 2, shot.radius * 2) then
+                damage_player(shot.damage, shot.x)
+                table.remove(boss.projectiles, i)
+            end
         end
     end
 
-    -- The roots are dangerous at floor level; the CRT and petals remain slashable.
-    if overlaps(player.x, player.y, player.w, player.h, boss.x - 128, ARENA_FLOOR - 165, 256, 165) then
-        damage_player(boss.x)
+    -- Vines only become dangerous after their visible warning delay.
+    for i = #boss.hazards, 1, -1 do
+        local hazard = boss.hazards[i]
+        hazard.timer -= dt
+        if hazard.timer <= 0 then
+            if hazard.state == "warning" then
+                hazard.state = "active"
+                hazard.timer = hazard.active_time
+                hazard.hit = false
+                particles:burst(hazard.x, ARENA_FLOOR - 8, 24, {
+                    angle = -90, spread = 70, min_speed = 90, max_speed = 240,
+                    life = 0.42, size = 8, size_end = 0,
+                    color = 0xffa5ec68, color_end = 0x9e438200,
+                    gravity = 330, drag = 1.2,
+                })
+                camera:shake(0.11, 2.5)
+            else
+                table.remove(boss.hazards, i)
+            end
+        elseif hazard.state == "active" and not hazard.hit then
+            local vx = hazard.x - hazard.width * 0.5
+            if hurtbox_overlaps(vx, ARENA_FLOOR - hazard.height, hazard.width, hazard.height) then
+                hazard.hit = true
+                damage_player(hazard.damage, hazard.x)
+            end
+        end
+    end
+
+    -- One traveling claw with a distinct windup and a narrow damaging centre.
+    if boss.sweep ~= nil then
+        local sweep = boss.sweep
+        if sweep.state == "warning" then
+            sweep.timer -= dt
+            if sweep.timer <= 0 then
+                sweep.state = "active"
+                camera:shake(0.18, 4.5)
+            end
+        else
+            sweep.x += sweep.vx * dt
+            sweep.active_time -= dt
+            if not sweep.hit and hurtbox_overlaps(sweep.x - 108, sweep.y + 58, 216, 156) then
+                sweep.hit = true
+                damage_player(sweep.damage, sweep.x)
+            end
+            if sweep.active_time <= 0 or sweep.x < ARENA_LEFT - 600 or sweep.x > MAP_W + 600 then
+                boss.sweep = nil
+            end
+        end
     end
 end
 
@@ -743,8 +845,11 @@ function game.load()
     local landing_tex = gfx.image("spr/player_land.png", "nearest")
     sheets.landing_effect = Sheet.new(landing_tex, LANDING_FRAME_W, LANDING_FRAME_H)
 
-    boss_sheet = Sheet.new(gfx.image("spr/photoshop_flowery.png", "linear"), 512, 512)
-    boss_anim = Sheet.anim({ 0, 1, 2, 1 }, 3.4)
+    boss_core_sheet = Sheet.new(gfx.image("spr/flowery_core.png", "linear"), 672, 672)
+    boss_claw_sheet = Sheet.new(gfx.image("spr/flowery_claw.png", "linear"), 572, 614)
+    boss_nuke_sheet = Sheet.new(gfx.image("spr/flowery_nuke.png", "linear"), 367, 467)
+    boss_vines_sheet = Sheet.new(gfx.image("spr/flowery_vines.png", "linear"), 596, 510)
+    boss_anim = Sheet.anim({ 0, 1, 2, 1 }, 2.8)
 
     active_sheet = sheets.idle
     active_anim = animations.idle
@@ -1000,7 +1105,7 @@ function game.update(dt: number)
     update_boss(dt)
     update_vfx(dt)
     update_camera_target()
-    local target_zoom = if boss_camera_focus then 0.82 else 1
+    local target_zoom = if boss_camera_focus then 0.40 else 1
     camera.zoom += (target_zoom - camera.zoom) * math.min(1, dt * 3.2)
     camera:update(dt)
     jump_was_held = jump_held
@@ -1028,8 +1133,8 @@ local function draw_background_world()
     gfx.rect(120, 400, 95, 120, 0x1c1835ff)
     gfx.rect(1180, 382, 140, 138, 0x17162dff)
     gfx.rect(1090, 420, 90, 100, 0x1c1835ff)
-    gfx.circle(320, 165, 170, 0x4b3f8b16)
-    gfx.circle(760, 110, 210, 0xff478b12)
+    gfx.circle(540, 250, 270, 0x4b3f8b16)
+    gfx.circle(1660, 180, 330, 0xff478b12)
 
     if boss.started_once then
         local pulse = 1 + math.sin(boss.time * 2.2) * 0.04
@@ -1044,10 +1149,10 @@ local function draw_background_world()
     end
 
     -- Scuffed lane markings break up the otherwise flat combat floor.
-    for i = 0, 8 do
-        local x = 70 + i * 145
-        gfx.line(x, 500, x + 52, 500, 2, 0xd7d2b52a)
-        gfx.circle(x + 20, 515, 2, 0xffe0bc48)
+    for i = 0, 14 do
+        local x = 55 + i * 145
+        gfx.line(x, ARENA_FLOOR - 23, x + 52, ARENA_FLOOR - 23, 2, 0xd7d2b52a)
+        gfx.circle(x + 20, ARENA_FLOOR - 7, 2, 0xffe0bc48)
     end
 end
 
@@ -1088,123 +1193,152 @@ local function draw_boss()
     if not boss.started_once then return end
 
     local defeat_scale = if boss.defeated then 0.72 + 0.28 * clamp(boss.defeat_timer / 3.2, 0, 1) else 1
-    local pulse = 1 + math.sin(boss.time * 2.35) * 0.014
-    local size = 445 * defeat_scale * pulse
-    local rotation = math.sin(boss.time * 1.05) * 0.022
-    local draw_x = boss.x - size * 0.5
-    local draw_y = boss.y - size * 0.5
-    local tint = if boss.hit_flash > 0 and math.floor(boss.hit_flash * 58) % 2 == 0 then 0xffffffff else 0xfff5f1ff
+    local pulse = 1 + math.sin(boss.time * 2.15) * 0.012
+    local body_size = 860 * defeat_scale * pulse
+    local tint = if boss.hit_flash > 0 and math.floor(boss.hit_flash * 68) % 2 == 0 then 0xffffc5d9 else 0xfff6f0ff
 
-    -- A soft halo and root tendrils connect the floating flower to the battlefield.
-    gfx.circle(boss.x, boss.y - 70, 205 * pulse, if boss.phase == 1 then 0xff8c4f20 else 0xd02b3818)
-    gfx.circle(boss.x, boss.y - 70, 138 * pulse, 0xf65c1914)
-    local roots_y = boss.y + size * 0.41
-    for i = -4, 4 do
-        local root_x = boss.x + i * 42
-        local sway = math.sin(boss.time * 1.7 + i * 0.73) * (10 + math.abs(i) * 2)
-        local elbow_x = root_x + sway
-        local tip_x = elbow_x + math.sin(boss.time * 1.2 + i) * 7
-        gfx.line(root_x, roots_y, elbow_x, roots_y + 34, 8, 0x174e43ff)
-        gfx.line(elbow_x, roots_y + 34, tip_x, ARENA_FLOOR - 4, 5, 0x26745cff)
-        gfx.circle(tip_x, ARENA_FLOOR - 4, 2.5, 0x62b78aff)
+    -- A root mass sits behind the body, with independently moving giant claws.
+    local roots_size_w, roots_size_h = 640 * defeat_scale, 548 * defeat_scale
+    if boss_vines_sheet ~= nil then
+        boss_vines_sheet:draw(0, boss.x - roots_size_w * 0.5, boss.y + 155, roots_size_w, roots_size_h, 0xd2e6bfff)
     end
-    boss_anim:draw(boss_sheet, draw_x, draw_y, size, size, tint, rotation)
+
+    local sway = math.sin(boss.time * 1.8) * 0.22 + math.sin(boss.time * 0.73) * 0.10
+    if boss_claw_sheet ~= nil then
+        boss_claw_sheet:draw(0, boss.x - 860, boss.y - 285, 575, 620, 0xffe2e9d9, -sway, true)
+        boss_claw_sheet:draw(0, boss.x + 285, boss.y - 285, 575, 620, 0xffe2e9d9, sway, false)
+    end
+
+    gfx.circle(boss.x, boss.y - 70, 390 * pulse, if boss.phase == 1 then 0xff8c4f24 else 0xd02b3818)
+    gfx.circle(boss.x, boss.y - 70, 280 * pulse, 0x885c1915)
+    if boss_core_sheet ~= nil and boss_anim ~= nil then
+        boss_anim:draw(boss_core_sheet, boss.x - body_size * 0.5, boss.y - body_size * 0.5, body_size, body_size, tint)
+    end
+
+    -- Animated hanging roots connect the monster to the floor of the arena.
+    local roots_y = boss.y + 275
+    for i = -5, 5 do
+        local root_x = boss.x + i * 46
+        local sway_x = math.sin(boss.time * 1.65 + i * 0.7) * (18 + math.abs(i) * 3)
+        local elbow_x = root_x + sway_x
+        gfx.line(root_x, roots_y, elbow_x, roots_y + 46, 11, 0x244e3aff)
+        gfx.line(elbow_x, roots_y + 46, elbow_x + math.sin(boss.time + i) * 12, ARENA_FLOOR - 4, 6, 0x39734fff)
+    end
 
     if boss.active then
-        -- Selection/crop handles and a CRT target bracket: the arena is being edited live.
-        local left, top = boss.x - 214, boss.y - 244
-        local right, bottom = boss.x + 214, boss.y + 244
-        local c = if boss.phase == 1 then 0xa7f4ffff else 0xff78dfff
-        gfx.line(left, top, left + 42, top, 2, c)
-        gfx.line(left, top, left, top + 42, 2, c)
-        gfx.line(right - 42, top, right, top, 2, c)
-        gfx.line(right, top, right, top + 42, 2, c)
-        gfx.line(left, bottom - 42, left, bottom, 2, c)
-        gfx.line(left, bottom, left + 42, bottom, 2, c)
-        gfx.line(right - 42, bottom, right, bottom, 2, c)
-        gfx.line(right, bottom - 42, right, bottom, 2, c)
-        for _, pt in { { left, top }, { right, top }, { left, bottom }, { right, bottom } } do
-            gfx.rrect(pt[1] - 4, pt[2] - 4, 8, 8, 1, 0xf8fbffff)
-        end
+        local core_x, core_y = boss.x, boss.y - 105
+        local reticle = if boss.windup > 0 then 126 + math.sin(boss.time * 17) * 14 else 100 + math.sin(boss.time * 3) * 7
+        gfx.ring(core_x, core_y, reticle, 3, if boss.phase == 1 then 0xffb1eaff else 0xffff8cdd)
+        gfx.line(core_x - reticle - 22, core_y, core_x - reticle + 14, core_y, 3, 0xffffffff)
+        gfx.line(core_x + reticle - 14, core_y, core_x + reticle + 22, core_y, 3, 0xffffffff)
+        gfx.line(core_x, core_y - reticle - 22, core_x, core_y - reticle + 14, 3, 0xffffffff)
+        gfx.line(core_x, core_y + reticle - 14, core_x, core_y + reticle + 22, 3, 0xffffffff)
 
-        local core_x, core_y = boss.x, boss.y - 72
-        local reticle = if boss.windup > 0 then 83 + math.sin(boss.time * 18) * 9 else 69 + math.sin(boss.time * 3) * 4
-        gfx.ring(core_x, core_y, reticle, 2.2, if boss.phase == 1 then 0xffb1eaff else 0xffff8cdd)
-        gfx.line(core_x - reticle - 12, core_y, core_x - reticle + 9, core_y, 2, 0xffffffff)
-        gfx.line(core_x + reticle - 9, core_y, core_x + reticle + 12, core_y, 2, 0xffffffff)
-        gfx.line(core_x, core_y - reticle - 12, core_x, core_y - reticle + 9, 2, 0xffffffff)
-        gfx.line(core_x, core_y + reticle - 9, core_x, core_y + reticle + 12, 2, 0xffffffff)
-
-        -- Small floating camera panels, deliberately derived from the one boss image.
-        gfx.rrect(boss.x - 302, boss.y - 154, 78, 48, 5, 0xd80b1427)
-        gfx.rrect(boss.x - 297, boss.y - 149, 68, 31, 2, 0x9c344cff)
-        gfx.text("CAM 01", boss.x - 290, boss.y - 142, 8, 0xf3f7ffff)
-        gfx.rrect(boss.x + 220, boss.y + 82, 72, 45, 5, 0xd80b1427)
-        gfx.rect(boss.x + 228, boss.y + 90, 56, 2, 0xff79c8ff)
-        gfx.rect(boss.x + 228, boss.y + 98, 35, 2, 0x91d9ffff)
-        gfx.text("LAYER 07", boss.x + 228, boss.y + 108, 8, 0xe5edffff)
+        -- Floating camera UI panels are scaled up to match the boss's visual footprint.
+        gfx.rrect(boss.x - 545, boss.y - 225, 132, 72, 8, 0xd80b1427)
+        gfx.rrect(boss.x - 535, boss.y - 215, 112, 45, 3, 0x9c344cff)
+        gfx.text("CAM 01 // REC", boss.x - 526, boss.y - 204, 12, 0xf3f7ffff)
+        gfx.rrect(boss.x + 405, boss.y + 95, 122, 68, 8, 0xd80b1427)
+        gfx.rect(boss.x + 419, boss.y + 109, 92, 3, 0xff79c8ff)
+        gfx.rect(boss.x + 419, boss.y + 121, 61, 3, 0x91d9ffff)
+        gfx.text("LAYER 07", boss.x + 419, boss.y + 137, 11, 0xe5edffff)
 
         if boss.phase == 2 then
-            -- Corrupted scanline slices flicker across the flower in its second phase.
-            for i = 0, 10 do
-                local gy = boss.y - 188 + i * 34
-                local gx = boss.x - 170 + ((i * 41 + math.floor(boss.time * 78)) % 220)
-                gfx.rect(gx, gy, 42 + (i % 3) * 19, 2, 0xff70c977)
+            for i = 0, 17 do
+                local gy = boss.y - 330 + i * 38
+                local gx = boss.x - 330 + ((i * 59 + math.floor(boss.time * 90)) % 660)
+                gfx.rect(gx, gy, 52 + (i % 3) * 26, 3, 0xff70c977)
+            end
+            if math.floor(boss.time * 13) % 3 == 0 then
+                gfx.rect(boss.x - 390, boss.y - 10, 780, 5, 0x99ff68ca)
             end
         end
 
         if boss.windup > 0 then
-            local warning_t = 1 - boss.windup / (if boss.phase == 1 then 0.66 else 0.46)
-            gfx.ring(core_x, core_y, 96 + 85 * warning_t, 3, if boss.phase == 1 then 0xffffb5e8 else 0xffff5bc9)
-            if boss.warning_pattern == 2 then
-                gfx.line(ARENA_LEFT, ARENA_FLOOR - 30, MAP_W, ARENA_FLOOR - 30, 2 + warning_t * 2, 0xff6bbd99)
-            elseif boss.warning_pattern == 4 then
-                local target = player.x + player.w * 0.5
-                for i = -2, 2 do
-                    local x = clamp(target + i * 132, ARENA_LEFT + 24, MAP_W - 24)
-                    gfx.line(x, 0, x, ARENA_FLOOR, 1.5, 0xff77c855)
+            local warning_t = 1 - boss.windup / (if boss.phase == 1 then 1.12 else 0.86)
+            gfx.ring(core_x, core_y, 145 + 110 * warning_t, 4, if boss.phase == 1 then 0xffffb5e8 else 0xffff5bc9)
+            if boss.warning_pattern == 1 then
+                for _, x in boss.warn_xs do
+                    gfx.ring(x, ARENA_FLOOR - 4, 28 + warning_t * 30, 3, 0xffd36cff)
+                    gfx.line(x, 0, x, ARENA_FLOOR, 1.5, 0x88ffda75)
                 end
+            elseif boss.warning_pattern == 2 then
+                for _, x in boss.warn_xs do
+                    gfx.rrect(x - 58, ARENA_FLOOR - 10, 116, 8, 3, 0xb1a9ef45)
+                    gfx.ring(x, ARENA_FLOOR - 6, 30 + warning_t * 16, 2.5, 0xffbaff62)
+                end
+            elseif boss.warning_pattern == 3 then
+                gfx.rect(ARENA_LEFT, ARENA_FLOOR - 150, MAP_W - ARENA_LEFT, 4, 0xffb15aff)
+                gfx.text("INCOMING CLAW SWEEP", boss.x - 84, ARENA_FLOOR - 190, 12, 0xffffd9b1)
+            elseif boss.warning_pattern == 4 then
+                gfx.line(boss.x - 135, boss.y - 105, player.x + player.w * 0.5, player.y + player.h * 0.5, 3, 0xff72aaff)
+                gfx.line(boss.x + 135, boss.y - 105, player.x + player.w * 0.5, player.y + player.h * 0.5, 3, 0xff72aaff)
+            else
+                gfx.ring(boss.x, boss.y + 10, 120 + warning_t * 200, 3, 0xffff8fd8)
             end
         end
     end
 
     if boss.phase_transition_timer > 0 then
-        gfx.rrect(boss.x - 185, boss.y + 195, 370, 38, 7, 0xe20c1028)
-        gfx.text("IMAGE CORRUPTED // REBUILDING", boss.x - 145, boss.y + 208, 10, 0xffff8bdb)
+        gfx.rrect(boss.x - 260, boss.y + 325, 520, 52, 10, 0xe20c1028)
+        gfx.text("IMAGE CORRUPTED // REBUILDING", boss.x - 194, boss.y + 343, 14, 0xffff8bdb)
     end
     if boss.defeated then
-        gfx.ring(boss.x, boss.y - 70, 175 + (3.2 - boss.defeat_timer) * 75, 4, 0x9cddffff)
+        gfx.ring(boss.x, boss.y - 70, 260 + (3.2 - boss.defeat_timer) * 95, 5, 0x9cddffff)
     end
 end
 
 local function draw_boss_projectiles()
-    if boss.beam ~= nil then
-        local beam = boss.beam
-        if beam.state == "warning" then
-            gfx.line(ARENA_LEFT, beam.y, MAP_W, beam.y, 3, 0xff6dbd99)
-            for x = ARENA_LEFT, MAP_W, 28 do
-                gfx.rect(x, beam.y - 5, 12, 10, 0xff89d855)
-            end
+    -- Telegraphs and eruptions are separate states; warning shapes are never damaging.
+    for _, hazard in boss.hazards do
+        if hazard.state == "warning" then
+            gfx.rrect(hazard.x - hazard.width * 0.5, ARENA_FLOOR - 12, hazard.width, 10, 4, 0x9e9ebc35)
+            gfx.ring(hazard.x, ARENA_FLOOR - 6, 26 + math.sin(boss.time * 13) * 5, 3, 0xffc8fa6b)
         else
-            gfx.rect(ARENA_LEFT, beam.y - 15, MAP_W - ARENA_LEFT, 30, 0xf452a455)
-            gfx.rect(ARENA_LEFT, beam.y - 4, MAP_W - ARENA_LEFT, 8, 0xffe5ffff)
-            gfx.line(ARENA_LEFT, beam.y - 20, MAP_W, beam.y - 20, 2, 0xffb6eaff)
+            if boss_vines_sheet ~= nil then
+                local w, h = hazard.width * 1.9, hazard.height * 1.45
+                boss_vines_sheet:draw(0, hazard.x - w * 0.5, ARENA_FLOOR - h + 32, w, h, 0xffd6edff)
+            end
+            gfx.rect(hazard.x - hazard.width * 0.44, ARENA_FLOOR - hazard.height, hazard.width * 0.88, hazard.height, 0x253a9b2e)
         end
     end
 
-    for _, orb in boss.projectiles do
-        local color = if orb.hue == 2 then 0xffffca73 else if orb.hue == 3 then 0xffb27cff else if boss.phase == 1 then 0xff78d5ff else 0xffff79b8
-        if orb.kind == "shard" or orb.kind == "camera" then
-            local w = if orb.kind == "camera" then orb.radius * 2.2 else orb.radius * 1.65
-            local h = if orb.kind == "camera" then orb.radius * 1.15 else orb.radius * 2.0
-            gfx.rect(orb.x - w * 0.5 - 5, orb.y - h * 0.5 - 5, w + 10, h + 10, 0xff80d055, orb.spin)
-            gfx.rect(orb.x - w * 0.5, orb.y - h * 0.5, w, h, color, orb.spin)
-            gfx.line(orb.x - w * 0.3, orb.y, orb.x + w * 0.3, orb.y, 2, 0xffffffff)
+    if boss.sweep ~= nil then
+        local sweep = boss.sweep
+        if sweep.state == "warning" then
+            for x = ARENA_LEFT, MAP_W, 36 do gfx.rect(x, ARENA_FLOOR - 152, 18, 5, 0xffffbd62) end
+        elseif boss_claw_sheet ~= nil then
+            boss_claw_sheet:draw(0, sweep.x - 220, ARENA_FLOOR - 610, 500, 560, 0xe5efcfff, 0.0, sweep.vx > 0)
+            gfx.ring(sweep.x, ARENA_FLOOR - 145, 145, 2.5, 0xffb66eff)
+        end
+    end
+
+    for _, shot in boss.projectiles do
+        if shot.kind == "nuke" then
+            if shot.stage == "fall" then
+                gfx.ring(shot.x, ARENA_FLOOR - 5, 28 + math.sin(boss.time * 11) * 4, 2.5, 0xffc15aff)
+                if boss_nuke_sheet ~= nil then
+                    boss_nuke_sheet:draw(0, shot.x - 56, shot.y - 66, 112, 142, 0xffffffff, 0.0)
+                end
+                gfx.circle(shot.x, shot.y - 8, 5, 0xfff1baff)
+            else
+                local t = clamp(shot.blast_timer / 0.62, 0, 1)
+                gfx.circle(shot.x, ARENA_FLOOR - 22, shot.blast_radius * (1.08 - t * 0.08), gfx.rgba(255, 112, 40, math.floor(115 * t)))
+                gfx.ring(shot.x, ARENA_FLOOR - 22, shot.blast_radius * (0.52 + (1 - t) * 0.48), 5, 0xffffd26b)
+                gfx.ring(shot.x, ARENA_FLOOR - 22, shot.blast_radius * (0.75 + (1 - t) * 0.25), 2, 0xfffff1c4)
+            end
         else
-            gfx.circle(orb.x, orb.y, orb.radius + 10, gfx.rgba(255, 105, 204, 45))
-            gfx.circle(orb.x, orb.y, orb.radius, color)
-            gfx.circle(orb.x - 3, orb.y - 3, math.max(2, orb.radius * 0.28), 0xfff6eaff)
-            gfx.ring(orb.x, orb.y, orb.radius + 3, 1.6, 0xffffffff)
+            local color = if shot.kind == "eye" then 0xffff765e else if boss.phase == 1 then 0xff91e6ff else 0xffff74b8
+            if shot.kind == "eye" then
+                gfx.circle(shot.x, shot.y, shot.radius + 12, gfx.rgba(255, 95, 80, 45))
+                gfx.circle(shot.x, shot.y, shot.radius, color)
+                gfx.circle(shot.x - 4, shot.y - 4, 4, 0xffffffff)
+                gfx.ring(shot.x, shot.y, shot.radius + 4, 2, 0xffffcfb5)
+            else
+                gfx.circle(shot.x, shot.y, shot.radius + 9, gfx.rgba(255, 100, 190, 42))
+                gfx.circle(shot.x, shot.y, shot.radius, color)
+                gfx.ring(shot.x, shot.y, shot.radius + 3, 1.8, 0xffffffff)
+            end
         end
     end
 end
@@ -1280,10 +1414,12 @@ local function draw_minimap()
         end
     end
 
-    local view_x = MINI_X + ((camera.x - W * 0.5) / MAP_W) * MINI_W
-    local view_y = MINI_Y + ((camera.y - H * 0.5) / MAP_H) * MINI_H
-    local view_w = (W / MAP_W) * MINI_W
-    local view_h = (H / MAP_H) * MINI_H
+    local view_world_w = W / camera.zoom
+    local view_world_h = H / camera.zoom
+    local view_x = MINI_X + ((camera.x - view_world_w * 0.5) / MAP_W) * MINI_W
+    local view_y = MINI_Y + ((camera.y - view_world_h * 0.5) / MAP_H) * MINI_H
+    local view_w = (view_world_w / MAP_W) * MINI_W
+    local view_h = (view_world_h / MAP_H) * MINI_H
     local vx1 = clamp(view_x, MINI_X, MINI_X + MINI_W)
     local vy1 = clamp(view_y, MINI_Y, MINI_Y + MINI_H)
     local vx2 = clamp(view_x + view_w, MINI_X, MINI_X + MINI_W)
@@ -1346,25 +1482,24 @@ local function draw_slash_button()
 end
 
 local function draw_player_hp()
-    gfx.rrect(16, 14, 220, 62, 9, 0x0b1224e8)
-    gfx.text("PLAYER", 29, 24, 10, 0xaec5e5ff)
-    for i = 1, player.max_hp do
-        local x = 34 + (i - 1) * 32
-        local col = if i <= player.hp then 0xff77baff else 0x45536bff
-        gfx.circle(x, 53, 7.5, col)
-        gfx.ring(x, 53, 9, 1, 0xc6e5ffff)
-    end
+    gfx.rrect(16, 14, 246, 70, 10, 0x0b1224ed)
+    gfx.text("PLAYER // VITALS", 30, 23, 10, 0xaec5e5ff)
+    gfx.text(tostring(math.floor(player.hp)) .. " / " .. tostring(player.max_hp), 177, 22, 12, 0xffeaf7ff)
+    gfx.rrect(30, 45, 218, 16, 5, 0x39253fff)
+    local fraction = clamp(player.hp / player.max_hp, 0, 1)
+    if fraction > 0 then gfx.rrect(32, 47, 214 * fraction, 12, 4, if fraction > 0.35 then 0x67d5aaff else 0xff705fff) end
+    gfx.text("14 x 14 PLAYER HURTBOX", 30, 65, 8, 0x9fb5d5ff)
 end
 
 local function draw_boss_hud()
     if not boss.started_once then return end
-    gfx.rrect(260, 14, 444, 54, 9, 0x0b1022ed)
+    gfx.rrect(280, 14, 420, 54, 9, 0x0b1022ed)
     local label = if boss.defeated then "PHOTOSHOP FLOWERY // DELETED" else if boss.phase == 1 then "PHOTOSHOP FLOWERY // EDITING" else "PHOTOSHOP FLOWERY // CORRUPTED"
-    gfx.text(label, 278, 22, 12, 0xffd5ebff)
-    gfx.rrect(278, 42, 408, 13, 4, 0x39253fff)
-    local fraction = if boss.defeated then 0 else boss.hp / boss.max_hp
-    gfx.rrect(280, 44, 404 * fraction, 9, 3, if boss.phase == 1 then 0xb34b9dff else 0xff4e8fff)
-    if boss.defeated then gfx.text("THE IMAGE HAS BEEN ERASED", 386, 78, 13, 0xffc6f5ff) end
+    gfx.text(label, 298, 22, 12, 0xffd5ebff)
+    gfx.rrect(298, 42, 384, 13, 4, 0x39253fff)
+    local fraction = if boss.defeated then 0 else clamp(boss.hp / boss.max_hp, 0, 1)
+    if fraction > 0 then gfx.rrect(300, 44, 380 * fraction, 9, 3, if boss.phase == 1 then 0xb34b9dff else 0xff4e8fff) end
+    if boss.defeated then gfx.text("THE IMAGE HAS BEEN ERASED", 375, 78, 13, 0xffc6f5ff) end
 end
 
 local function draw_hud()
