@@ -44,6 +44,10 @@ local JUMP_SPEED = 650
 local JUMP_HOLD_TIME = 0.27
 local JUMP_HOLD_GRAVITY = 0.43
 local SHORT_JUMP_CUT = 235
+-- Forgiving platforming: grace period after leaving a ledge and buffered input
+-- shortly before touching down. Both values are seconds.
+local COYOTE_TIME = 0.12
+local JUMP_BUFFER_TIME = 0.14
 
 local HIT_KNOCKBACK_X = 475
 local HIT_KNOCKBACK_Y = 590
@@ -160,6 +164,8 @@ local player: any = {
     facing_left = false,
     jump_hold_time = 0,
     jump_animation_active = false,
+    coyote_timer = COYOTE_TIME,
+    jump_buffer_timer = 0,
 
     hitstun = 0,
     invincible = false,
@@ -818,6 +824,24 @@ function game.update(dt: number)
     player.landing_idle = math.max(0, player.landing_idle - dt)
     player.slash_cooldown = math.max(0, player.slash_cooldown - dt)
 
+    -- Remember a fresh jump press briefly so an early press is honored on
+    -- the first frame after landing. Refresh coyote time while grounded;
+    -- it then counts down after walking/falling off any platform.
+    if jump_pressed then
+        player.jump_buffer_timer = JUMP_BUFFER_TIME
+    else
+        player.jump_buffer_timer = math.max(0, player.jump_buffer_timer - dt)
+    end
+    if player.grounded then
+        player.coyote_timer = COYOTE_TIME
+    else
+        player.coyote_timer = math.max(0, player.coyote_timer - dt)
+    end
+    -- Do not queue a jump through hitstun or the stunned landing skid.
+    if player.hitstun > 0 or player.stun_slide > 0 or player.knockback_air_pose then
+        player.jump_buffer_timer = 0
+    end
+
     if player.invincible then
         player.invincible_timer += dt
         player.invincible_clock += dt
@@ -826,9 +850,18 @@ function game.update(dt: number)
         end
     end
 
-    -- Jump rise belongs only to a player-initiated jump. A hit launch or any
-    -- other upward motion uses the fall pose unless its own animation wins.
-    if jump_pressed and player.grounded and player.hitstun <= 0 and player.stun_slide <= 0 and not player.knockback_air_pose then
+    -- A buffered press can start a jump while grounded or during the coyote
+    -- window just after leaving a ledge. Consume it exactly once on launch.
+    -- A hit launch or any other upward motion still uses the fall pose unless
+    -- its own animation wins.
+    local can_start_jump = player.jump_buffer_timer > 0
+        and (player.grounded or player.coyote_timer > 0)
+        and player.hitstun <= 0
+        and player.stun_slide <= 0
+        and not player.knockback_air_pose
+    if can_start_jump then
+        player.jump_buffer_timer = 0
+        player.coyote_timer = 0
         player.vy = -JUMP_SPEED
         player.grounded = false
         player.jump_hold_time = 0

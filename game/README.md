@@ -26,3 +26,9 @@ With the jump held for the full hold window, upward travel during reduced gravit
 The supplied player sprites are retained. Ground slash combos use the provided 5–9 frames, and aerial slash uses frames 10–16. The new boss sheet was stitched from one generated transparent character image to keep the image-generation asset count low.
 
 Audio is not included. The supplied tiny-engine build does not expose an audio API.
+
+
+### Jump forgiveness
+
+- **Coyote time:** 0.12 seconds after leaving any platform.
+- **Jump buffering:** 0.14 seconds; a jump press just before landing triggers on touchdown.
